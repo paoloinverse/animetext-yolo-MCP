@@ -25,7 +25,7 @@ class TestParser:
         with pytest.raises(SystemExit) as ei:
             main(["--version"])
         assert ei.value.code == 0
-        assert "animetext-studio 0.2.0" in capsys.readouterr().out
+        assert "animetext-studio 0.2.1" in capsys.readouterr().out
 
     @pytest.mark.parametrize("argv", [
         ["--iou", "1.5"], ["--score", "-0.2"], ["--mcp-port", "70000"],

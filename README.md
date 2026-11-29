@@ -5,7 +5,7 @@ a PySide6 window a human can watch, a headless CLI that prints one JSON document
 server an agent can drive. Every door moves the *same* state; nothing forks.
 
 **Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP> · **Release:**
-[`v0.2.0`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.0)
+[`v0.2.1`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.1)
 
 A clone carries **no model weights and no scans** — `python scripts/fetch_models.py` builds
 the bundle, and `animetext-studio --doctor` then says whether this machine can run it.
@@ -196,6 +196,12 @@ python scripts/fetch_models.py --dry-run --all  # the plan, no bytes moved
 **Move it.** `--models-dir PATH`, `paths.models_dir` in the config, or `$ANIMETEXT_MODELS_DIR`
 (precedence: explicit → env → `<package>/models`). Useful when 1.3 GB should not live inside
 site-packages: keep the weights on a shared volume and point every install at it.
+
+**If you never ran `fetch_models.py`, nothing is wrong.** The models folder stays empty and the app
+still works: weights are then fetched into the Hugging Face cache — `~/.cache/huggingface/hub`
+by default — and reused from there. The panel says which of the two it is, under **Model**, so the
+empty folder is never a mystery again. Run `python scripts/fetch_models.py` once if you want the
+weights inside the project instead, where `--models-dir` and an offline run can see them.
 
 ---
 
@@ -393,7 +399,7 @@ animetext-studio [flags]            # default action: the GUI
 | Flag | Default | Meaning |
 |---|---|---|
 | `--help` | — | this table, in the terminal, exit 0 |
-| `--version` | — | `animetext-studio 0.2.0` — the app version, which is also the MCP `serverInfo.version` |
+| `--version` | — | `animetext-studio 0.2.1` — the app version, which is also the MCP `serverInfo.version` |
 | `--config PATH` | — | load a config document (CLI flags still win) |
 | `--image PATH` | — | page to load at startup |
 | `--model NAME` | `yolo12m_animetext` | detection variant |

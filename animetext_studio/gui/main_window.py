@@ -13,6 +13,7 @@ ways a result enters the window — the headless path, a Generate click and (in 
 """
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Optional, Union
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         self.refresh_engine_badge()
         self.panel.set_hf_token_state(self.describe_hf_token())
+        self._describe_weights()
         self._say("Drop an image, press Ctrl+V, or use Browse. Then Generate.")
 
     # -- public API (tests now, the MCP bridge in P7) ------------------------
@@ -209,6 +211,36 @@ class MainWindow(QMainWindow):
         bundled = set(store.bundled_detection_variants())
         sources = {n: ("bundled" if n in bundled else "hf") for n in names}
         return model_catalog(list(names), sources)
+
+    def _describe_weights(self) -> None:
+        """Say on screen where the weights are, because a fresh clone has none in the project.
+
+        The bundle sits in front of the Hub (D26) and the repository publishes no weights (D95),
+        so the honest first-run state is "nothing in the models folder, and the app works anyway".
+        That reads like magic until the second half is said out loud: the files came out of the
+        Hugging Face cache, somewhere else in the home directory, and one command would put them
+        where the user was looking for them.
+        """
+        store = ModelStore(self._config.paths.models_dir, offline=self._config.paths.offline)
+        try:
+            status = store.status()
+        except Exception:                                        # never let a hint break a window
+            return
+        here = str(status.get("models_dir") or store.root)
+        have = list(status.get("detection_bundled") or [])
+        if have:
+            self.panel.set_weights_hint(f"{len(have)} detection variant(s) on disk: {here}")
+            return
+        cache = os.environ.get("HF_HUB_CACHE") or os.path.expanduser("~/.cache/huggingface/hub")
+        if status.get("offline"):
+            self.panel.set_weights_hint(
+                f"[!] offline, and no weights in {here} — nothing can run. "
+                "Run: python scripts/fetch_models.py")
+            return
+        self.panel.set_weights_hint(
+            f"[!] no weights in {here} yet — they are fetched into the Hugging Face cache "
+            f"({cache}) as needed. To keep them in the project instead: "
+            "python scripts/fetch_models.py")
 
     def refresh_model_list(self) -> None:
         """Ask the repo for its variants again — a user action, never a startup one (P9.2).
@@ -417,6 +449,13 @@ class MainWindow(QMainWindow):
     def _build_statusbar(self) -> None:
         bar = self.statusBar()
         self.status_label = QLabel("", bar)
+        # Selectable, because this is where faults land and a status bar is not a thing one
+        # retypes. "ENGINE_LOAD_FAILED: ..." had to be transcribed by hand to be reported at all;
+        # mouse and keyboard selection costs nothing and the text is never a control.
+        self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                                  | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.status_label.setToolTip(
+            "What the app is doing, and why when it fails. Select and copy — Ctrl+C once selected.")
         bar.addWidget(self.status_label, 1)
         self.stage_label = QLabel("", bar)
         bar.addPermanentWidget(self.stage_label)

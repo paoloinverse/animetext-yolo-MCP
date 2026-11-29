@@ -177,6 +177,23 @@ def _listing_lock():
     return _FALLBACK_LOCK
 
 
+#: Guards the first open of each model against threads that start at the same moment. Re-entrant,
+#: because the code inside it calls into imgutils, which takes its own loader lock.
+_FIRST_OPEN_LOCK = threading.RLock()
+
+
+def _session_key(model_name: str) -> tuple:
+    """Cache key for an opened ONNX session: process and model, never the thread (D109).
+
+    imgutils' own key is ``(pid, thread_ident, model)``, which is a session per click in an app
+    that starts a thread per job. The thread is what comes out; the process stays, because a
+    session belongs to the address space holding its weights, not to whichever thread asked
+    first. Coexisting with the parent's 3-tuples in the same dict is deliberate — they are
+    different keys, and the parent's are written at most once per model.
+    """
+    return (os.getpid(), str(model_name))
+
+
 def _bundled_yolo_class() -> type:
     """Build (once per base class) a YOLOModel subclass that prefers local files."""
     base = _import_yolo_model()
@@ -331,10 +348,43 @@ def _bundled_yolo_class() -> type:
             return list(merged)
 
         def _open_model(self, model_name: str):
+            """One session per process per model — never one per thread (decision D109).
+
+            imgutils keys its own session cache by ``(pid, thread_ident, model)``. In a script
+            that is harmless; in this app it is a leak with a growth curve. `JobManager` starts a
+            thread per job, so every click of Generate opened another copy of the weights, and
+            the entries for the threads that had already finished were never released. Measured
+            on this machine: six overlapping job threads held seven live InferenceSessions, and
+            all seven were still held after the threads died — around 560 MB of yolo12m at once,
+            until a load failed and said only "Detection backend failure at open session".
+
+            Keyed by process and model, the second thread onward reuses the first session.
+            Safe, not merely cheaper: ONNX Runtime sessions are documented as shareable, and
+            imgutils serialises execution with the per-entry ``exec_lock`` it gets from this
+            tuple — one session now means one lock in front of it, which is exactly what that
+            lock is for.
+
+            The parent still resolves and opens a file that is not bundled, and still writes its
+            own thread-keyed entry — once, ever, because this key answers before the parent is
+            asked again.
+            """
+            shared = self.__dict__.setdefault("_models", {})
+            key = _session_key(model_name)
+            if key in shared:
+                return shared[key]
             path = self.local_file(model_name, "model.onnx")
             if path is None:
-                _ask_before_download(self, model_name, "model.onnx")
-                return super()._open_model(model_name)          # noqa: super-with-arguments
+                # An RLock of our own, not the loader lock: the parent takes that one inside
+                # `super()._open_model`, so holding it here would deadlock. Its re-entrancy is what
+                # makes this safe to wrap. Without it, six threads cold-starting together all miss
+                # the cache and each open a session; with it, one opens and five wait and share.
+                with _FIRST_OPEN_LOCK:
+                    if key in shared:                           # second look, after the wait
+                        return shared[key]
+                    _ask_before_download(self, model_name, "model.onnx")
+                    entry = super()._open_model(model_name)     # noqa: super-with-arguments
+                    shared.setdefault(key, entry)
+                return shared[key]
             try:      # lazy: only opening bundled weights needs onnxruntime plumbing
                 from imgutils.utils import open_onnx_model
             except ImportError as exc:
@@ -343,7 +393,7 @@ def _bundled_yolo_class() -> type:
                     "Cannot open the bundled ONNX model (dghs-imgutils missing).",
                     {"hint": INSTALL_HINT, "reason": str(exc)},
                 ) from exc
-            cache_key = os.getpid(), threading.get_ident(), model_name
+            cache_key = _session_key(model_name)
             self.__dict__.setdefault("_models", {})
             with _model_load_lock():
                 if cache_key not in self._models:
@@ -358,6 +408,9 @@ def _bundled_yolo_class() -> type:
                     labels = [names_map[i] for i in range(len(names_map))]
                     self._models[cache_key] = (model, max_infer_size, labels, threading.Lock())
             return self._models[cache_key]
+
+        # NOTE: `_get_model_type` and `_get_default_thresholds` below cache by model name only,
+        # in dicts of their own; they were never thread-keyed and read small JSON files.
 
         def _get_model_type(self, model_name: str):
             path = self.local_file(model_name, "model_type.json")
@@ -561,8 +614,16 @@ def _classify(exc: Exception, context: str) -> StudioError:
         return StudioError(ErrorCode.ENGINE_LOAD_FAILED,
                            f"Detection backend is incomplete at {context}.",
                            {"hint": INSTALL_HINT, "reason": f"{name}: {exc}"})
-    return StudioError(ErrorCode.ENGINE_LOAD_FAILED, f"Detection backend failure at {context}.",
-                       {"reason": f"{name}: {exc}"})
+    # The reason goes in the message, not only in `details`. The GUI's status line and the CLI's
+    # one-line error show the message, and an operator who is told "backend failure at open
+    # session" with a real ONNX Runtime sentence buried in a field they never saw has to come back
+    # and ask what happened — which is exactly what happened on 2026-11-29.
+    reason = f"{name}: {exc}"
+    return StudioError(
+        ErrorCode.ENGINE_LOAD_FAILED,
+        f"Detection backend failure at {context} — {reason[:300]}",
+        {"reason": reason},
+    )
 
 
 def _progress_tqdm(progress: ProgressCallback):

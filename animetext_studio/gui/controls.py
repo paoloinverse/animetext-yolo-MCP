@@ -189,6 +189,16 @@ class ControlPanel(QWidget):
         self.model_combo.currentTextChanged.connect(self._on_model_text)
         form.addRow("Model", self.model_combo)
 
+        # Where the weights actually live. A fresh clone has none in the project, so the app reads
+        # them from the Hugging Face cache instead — and nothing on screen said so. Someone who
+        # went looking for "the models folder" found an empty directory, an app that worked, and
+        # no way to reconcile the two.
+        self.weights_hint = QLabel("", box)
+        self.weights_hint.setObjectName("hint")
+        self.weights_hint.setWordWrap(True)
+        self.weights_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("", self.weights_hint)
+
         self.iou_spin = QDoubleSpinBox(box)
         self.iou_spin.setRange(0.0, 1.0)
         self.iou_spin.setSingleStep(0.01)
@@ -611,6 +621,11 @@ class ControlPanel(QWidget):
         """What the engines have now — the source and its length, never the value."""
         self.hf_token_status.setText(text)
         self.hf_token_edit.setPlaceholderText("hf_…" if not text else text)
+
+    def set_weights_hint(self, text: str) -> None:
+        """One line under the model list: where the weights are, and what would put them here."""
+        self.weights_hint.setText(text)
+        self.weights_hint.setVisible(bool(text))
 
     def _token_echo_changed(self, shown: bool) -> None:
         self.hf_token_edit.setEchoMode(QLineEdit.EchoMode.Normal if shown
