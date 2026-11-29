@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Optional
 
 from PIL import Image
@@ -175,6 +176,73 @@ _FALLBACK_LOCK = threading.RLock()
 def _listing_lock():
     """The base class' listing lock when it has one, else a process-wide lock."""
     return _FALLBACK_LOCK
+
+
+#: The first bytes of a Git LFS pointer — what lands on disk when the weights themselves were
+#: never fetched, and the reason onnxruntime then reports a protobuf or file error.
+_LFS_POINTER_PREFIX = b"version https://git-lfs"
+
+#: Anything smaller than this is not a YOLO model. The smallest published variant is ~10 MB, so a
+#: 1 MB floor cannot reject a real file and catches every pointer, stub and aborted download.
+_MIN_WEIGHTS_BYTES = 1 << 20
+
+
+def _weights_look_wrong(path) -> Optional[str]:
+    """Why `path` is not a model file, or None if it looks like one.
+
+    Says the reason rather than letting onnxruntime guess. An operator's Hub cache held 44 KB where
+    80 MB belonged and the only thing the app would say was "Detection backend failure at open
+    session" — imgutils logs "Model … loaded with provider" one line *before* it builds the
+    session, so a terminal full of "loaded" had in fact loaded nothing, seven times.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return (f"no file is there at all: {path}")
+    if size < _MIN_WEIGHTS_BYTES:
+        what = "a Git LFS pointer, not the weights"
+        try:
+            with path.open("rb") as handle:
+                if not handle.read(len(_LFS_POINTER_PREFIX)).startswith(_LFS_POINTER_PREFIX):
+                    what = ("a stub or an interrupted download" if size else "an empty file")
+        except OSError:
+            pass
+        return (f"it is {size:,} bytes — {what}. The real file is tens of megabytes: {path}")
+    return None
+
+
+def _weights_diagnosis(repo_id: str, model_name: str,
+                       missing_is_a_problem: bool = True) -> Optional[StudioError]:
+    """A precise complaint about the cached weights, if there is something to complain about.
+
+    `missing_is_a_problem` is the difference between an accusation and an observation. Asked before
+    a download, an absent file is the normal case — nothing is cached yet, so the download should
+    simply run, and calling that an error would break every first run. Asked after an attempt
+    failed, the same absence is the finding: it is what a 44 KB cache looks like from the inside.
+    """
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return None
+    try:
+        cached = try_to_load_from_cache(repo_id, f"{model_name}/model.onnx", cache_dir=None)
+    except Exception:                                  # a diagnostic never becomes the problem
+        return None
+    if not isinstance(cached, str):                    # None or the _CACHED_NO_EXIST sentinel
+        return None                                    # nothing cached: a download was attempted
+    problem = _weights_look_wrong(Path(cached))
+    if problem is None:
+        return None
+    if not missing_is_a_problem and "no file is there at all" in problem:
+        return None                              # nothing cached yet: let the download run
+    return StudioError(
+        ErrorCode.DOWNLOAD_FAILED,
+        f"The weights for {model_name} were never really downloaded — {problem}.",
+        {"hint": (f"Re-fetch them:  python scripts/fetch_models.py --variants {model_name}"
+                  "  (add --force to replace what is there now). If that still leaves a small "
+                  "file, delete this directory and run it again:  ~/.cache/huggingface/hub/"
+                  f"models--{repo_id.replace('/', '--')}")},
+    )
 
 
 #: Guards the first open of each model against threads that start at the same moment. Re-entrant,
@@ -382,9 +450,29 @@ def _bundled_yolo_class() -> type:
                     if key in shared:                           # second look, after the wait
                         return shared[key]
                     _ask_before_download(self, model_name, "model.onnx")
-                    entry = super()._open_model(model_name)     # noqa: super-with-arguments
+                    # What the cache already holds gets inspected before onnxruntime is asked to
+                    # read it: a pointer or a stub would otherwise fail inside ORT, and the reason
+                    # would come out as a backend error. A miss returns None and the download runs.
+                    complaint = _weights_diagnosis(self.repo_id, model_name,
+                                                   missing_is_a_problem=False)
+                    if complaint is not None:
+                        raise complaint
+                    try:
+                        entry = super()._open_model(model_name)  # noqa: super-with-arguments
+                    except Exception as exc:
+                        # If the download came back wrong, say that instead of what ORT thought.
+                        raise _weights_diagnosis(self.repo_id, model_name) or _classify(
+                            exc, f"open session {model_name}") from exc
                     shared.setdefault(key, entry)
                 return shared[key]
+            wrong = _weights_look_wrong(Path(path))
+            if wrong is not None:                     # a bundled file can be truncated as easily
+                raise StudioError(
+                    ErrorCode.DOWNLOAD_FAILED,
+                    f"The bundled weights for {model_name} are not a model — {wrong}.",
+                    {"hint": f"Re-fetch into the bundle:  python scripts/fetch_models.py "
+                             f"--variants {model_name} --force"},
+                )
             try:      # lazy: only opening bundled weights needs onnxruntime plumbing
                 from imgutils.utils import open_onnx_model
             except ImportError as exc:

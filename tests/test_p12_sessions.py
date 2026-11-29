@@ -181,3 +181,60 @@ class TestWeightsAreWhereTheyAreSaidToBe:
         window = make_window(qtbot, tmp_path / "empty")
         assert window.panel.weights_hint.textInteractionFlags() & (
             Qt.TextInteractionFlag.TextSelectableByMouse)
+
+
+class TestWeightsThatAreNotWeights:
+    """A 44 KB cache where 80 MB belonged must say so, not "backend failure" (D110)."""
+
+    def test_a_git_lfs_pointer_is_named_as_one(self, tmp_path):
+        f = tmp_path / "model.onnx"
+        f.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:a\nsize 80709725\n")
+        assert "Git LFS pointer" in det._weights_look_wrong(f)
+
+    def test_an_empty_file_and_a_stub_are_told_apart(self, tmp_path):
+        empty, stub = tmp_path / "e.onnx", tmp_path / "s.onnx"
+        empty.write_bytes(b"")
+        stub.write_bytes(b"\x08" * 128)
+        assert "empty file" in det._weights_look_wrong(empty)
+        assert "interrupted download" in det._weights_look_wrong(stub)
+
+    def test_a_missing_file_is_a_missing_file(self, tmp_path):
+        assert "no file is there at all" in det._weights_look_wrong(tmp_path / "gone.onnx")
+
+    def test_a_real_model_passes(self, tmp_path):
+        f = tmp_path / "model.onnx"
+        f.write_bytes(b"\x00" * (det._MIN_WEIGHTS_BYTES + 1))
+        assert det._weights_look_wrong(f) is None
+
+    def test_the_diagnosis_names_the_variant_and_the_way_to_fix_it(self, tmp_path, monkeypatch):
+        bad = tmp_path / "model.onnx"
+        bad.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+        import huggingface_hub          # imported inside the function, so patched on the module
+        monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache",
+                            lambda *a, **k: str(bad))
+        err = det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext")
+        assert err.code.name == "DOWNLOAD_FAILED"
+        assert "yolo12m_animetext" in err.message and "never really downloaded" in err.message
+        assert "fetch_models.py --variants yolo12m_animetext" in err.details["hint"]
+        assert "models--deepghs--AnimeText_yolo" in err.details["hint"]
+
+    def test_nothing_cached_is_not_a_complaint(self, monkeypatch):
+        import huggingface_hub
+        monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+        assert det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext") is None
+
+    def test_a_truncated_bundled_file_is_refused_before_onnxruntime_sees_it(
+            self, tmp_path, monkeypatch):
+        variant = tmp_path / "animetext-yolo" / "yolo12m_animetext"
+        variant.mkdir(parents=True)
+        (variant / "model.onnx").write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+        monkeypatch.setattr(det, "_import_yolo_model", lambda: OneSessionBackend)
+        engine = det.DetectionEngine(models_dir=str(tmp_path))
+        yolo = engine._ensure_yolo()
+        from animetext_studio.core.types import StudioError
+        try:
+            yolo._open_model(VARIANT)
+        except StudioError as exc:
+            assert "bundled weights" in exc.message and "Git LFS pointer" in exc.message
+        else:
+            raise AssertionError("a 72-byte file was accepted as a model")
