@@ -206,22 +206,43 @@ class TestWeightsThatAreNotWeights:
         f.write_bytes(b"\x00" * (det._MIN_WEIGHTS_BYTES + 1))
         assert det._weights_look_wrong(f) is None
 
+    def _stale_cache(self, tmp_path, monkeypatch):
+        """The operator's state, fabricated: metadata and a pointer, no weights."""
+        import os
+        monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+        root = tmp_path / "models--deepghs--AnimeText_yolo"
+        rev = "a180c191bfdb9f0e31b57e7de567e7b6bac50f84"
+        (root / "snapshots" / rev / "yolo12m_animetext").mkdir(parents=True)
+        (root / "blobs").mkdir(parents=True)
+        (root / "blobs" / "etag999").write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+        os.symlink("../../../blobs/etag999",
+                   root / "snapshots" / rev / "yolo12m_animetext" / "model.onnx")
+
     def test_the_diagnosis_names_the_variant_and_the_way_to_fix_it(self, tmp_path, monkeypatch):
-        bad = tmp_path / "model.onnx"
-        bad.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
-        import huggingface_hub          # imported inside the function, so patched on the module
-        monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache",
-                            lambda *a, **k: str(bad))
+        self._stale_cache(tmp_path, monkeypatch)
         err = det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext")
         assert err.code.name == "DOWNLOAD_FAILED"
-        assert "yolo12m_animetext" in err.message and "never really downloaded" in err.message
+        assert "yolo12m_animetext" in err.message
+        assert "look downloaded and are not" in err.message    # metadata says yes, disk says no
+        assert "Git LFS pointer" in err.message
         assert "fetch_models.py --variants yolo12m_animetext" in err.details["hint"]
-        assert "models--deepghs--AnimeText_yolo" in err.details["hint"]
 
-    def test_nothing_cached_is_not_a_complaint(self, monkeypatch):
+    def test_it_asks_the_disk_not_huggingface_hub(self, tmp_path, monkeypatch):
+        """The library can insist the file is there; that opinion is not evidence (D111)."""
         import huggingface_hub
-        monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
-        assert det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext") is None
+        self._stale_cache(tmp_path, monkeypatch)
+        monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache",
+                            lambda *a, **k: str(tmp_path / "somewhere" / "model.onnx"))
+        err = det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext")
+        assert err is not None and "Git LFS pointer" in err.message
+
+    def test_nothing_cached_is_not_a_complaint_before_an_attempt(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty_cache"))
+        assert det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext",
+                                      missing_is_a_problem=False) is None
+        after = det._weights_diagnosis("deepghs/AnimeText_yolo", "yolo12m_animetext",
+                                       missing_is_a_problem=True)
+        assert after is not None and "never really downloaded" in after.message
 
     def test_a_truncated_bundled_file_is_refused_before_onnxruntime_sees_it(
             self, tmp_path, monkeypatch):

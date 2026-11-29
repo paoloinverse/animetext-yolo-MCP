@@ -220,24 +220,24 @@ def _weights_diagnosis(repo_id: str, model_name: str,
     simply run, and calling that an error would break every first run. Asked after an attempt
     failed, the same absence is the finding: it is what a 44 KB cache looks like from the inside.
     """
+    # Asked the filesystem, not huggingface_hub. `try_to_load_from_cache` answers from metadata
+    # written before the bytes arrive, and that metadata outlives a 401 or an interrupted transfer
+    # - which is how a cache of 44 KB came to be reported as a loaded model. (D111)
+    from ..core import hf_cache
     try:
-        from huggingface_hub import try_to_load_from_cache
-    except ImportError:
+        state = hf_cache.inspect_file(repo_id, f"{model_name}/model.onnx")
+    except OSError:                                    # a diagnostic never becomes the problem
         return None
-    try:
-        cached = try_to_load_from_cache(repo_id, f"{model_name}/model.onnx", cache_dir=None)
-    except Exception:                                  # a diagnostic never becomes the problem
+    if state.usable:
         return None
-    if not isinstance(cached, str):                    # None or the _CACHED_NO_EXIST sentinel
-        return None                                    # nothing cached: a download was attempted
-    problem = _weights_look_wrong(Path(cached))
-    if problem is None:
-        return None
-    if not missing_is_a_problem and "no file is there at all" in problem:
+    if state.state == hf_cache.ABSENT and not missing_is_a_problem:
         return None                              # nothing cached yet: let the download run
+    wording = ("is only partly downloaded" if state.state == hf_cache.PARTIAL
+               else "were never really downloaded" if state.state == hf_cache.ABSENT
+               else "look downloaded and are not")
     return StudioError(
         ErrorCode.DOWNLOAD_FAILED,
-        f"The weights for {model_name} were never really downloaded — {problem}.",
+        f"The weights for {model_name} {wording} — {state.describe()}.",
         {"hint": (f"Re-fetch them:  python scripts/fetch_models.py --variants {model_name}"
                   "  (add --force to replace what is there now). If that still leaves a small "
                   "file, delete this directory and run it again:  ~/.cache/huggingface/hub/"
