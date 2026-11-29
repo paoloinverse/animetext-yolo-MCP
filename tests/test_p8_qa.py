@@ -927,7 +927,9 @@ class TestQaChecks:
                                        f"{sorted(headings - set(names))}"
         for resource in catalog["resources"]:
             assert resource["uri"] in text, resource["uri"]
-        assert __version__ in text or "0.1.0" in text, "the doc never says which version it describes"
+        # No fallback to an older version number: the check is that the doc names the version
+        # it describes, and a stale one would satisfy "or 0.1.0" forever.
+        assert __version__ in text, "the doc never says which version it describes"
 
     def test_readme_commands_are_runnable(self):
         """qa:readme-commands — a README command that errors is a broken front door."""

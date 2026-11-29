@@ -4,7 +4,8 @@ Detect the text blocks in an anime/manga page and read them — **in one app, wi
 a PySide6 window a human can watch, a headless CLI that prints one JSON document, and an MCP
 server an agent can drive. Every door moves the *same* state; nothing forks.
 
-**Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP>
+**Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP> · **Release:**
+[`v0.2.0`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.0)
 
 A clone carries **no model weights and no scans** — `python scripts/fetch_models.py` builds
 the bundle, and `animetext-studio --doctor` then says whether this machine can run it.
@@ -17,7 +18,7 @@ page.png ──► AnimeText YOLO (deepghs/AnimeText_yolo)  ──► boxes ─�
 
 | Door | What you get |
 |---|---|
-| **GUI** | Boxes on the page, a block table, the JSON, live controls — and a dock showing every remote call an agent makes |
+| **GUI** | Boxes on the page, a block table, the JSON, a dataset browser to browse and pick pages, live controls — and a dock showing every remote call an agent makes |
 | **CLI** | `--headless --run` → one result document on stdout, real exit codes, no display needed |
 | **MCP** | 21 tools + 6 resources over streamable-HTTP or stdio; 14 error codes, never a broken socket |
 
@@ -374,7 +375,7 @@ animetext-studio [flags]            # default action: the GUI
 | Flag | Default | Meaning |
 |---|---|---|
 | `--help` | — | this table, in the terminal, exit 0 |
-| `--version` | — | `AnimeText OCR Studio 0.1.0` — the app version, which is also the MCP `serverInfo.version` |
+| `--version` | — | `animetext-studio 0.2.0` — the app version, which is also the MCP `serverInfo.version` |
 | `--config PATH` | — | load a config document (CLI flags still win) |
 | `--image PATH` | — | page to load at startup |
 | `--model NAME` | `yolo12m_animetext` | detection variant |
