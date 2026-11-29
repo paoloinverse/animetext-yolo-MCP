@@ -53,7 +53,10 @@ SIGNOFF = {
     # repository may publish, and one secret scan that now knows GitHub's token shapes too.
     # 1259 once the repository had a URL of its own to be checked against; 1260 with the
     # manual/worksheet rule, which keeps build-log residue out of the README.
-    "offline_tests": 1260,
+    # 1369 from P10 (2026-11-28), the live-evaluation round: 43 tests for the endpoint line, the
+    # bind fields and their rollback, the token field, the dataset queue, plus the two that hold
+    # the re-read crop (D101–D105).
+    "offline_tests": 1369,
     "model_tests": 40,
     "deselected": 41,
     # 20 through P8 (PLAN's 18 + `unload_engines` + `warm_engines`); 21 from P9.3, which added
@@ -104,6 +107,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("RISK", "Risks and mitigations (§7)"),
     ("P8", "What Part 8 added"),
     ("P9", "What Part 9 added (the five approved enhancements, D80–D94)"),
+    ("P10", "What P10 added (a live evaluation of the shipped app, D101–D105)"),
     ("PUB", "The publication boundary (D95, amending D26)"),
 )
 
@@ -551,6 +555,33 @@ req("P9", "16", "The trail moved with the code: catalog, matrix, checklist, READ
     "cmd: python3 scripts/gen_qa_report.py --check",
     "tests/test_p8_packaging.py", "tests/test_mcp_server.py::test_catalog_is_the_file_that_ships_in_the_wheel")
 
+# -- P10: a live evaluation of the shipped app (D96–D100) ---------------------
+# Not a plan part. The operator ran the real GUI against the real bundle and wrote down what got
+# in the way; the first row is the one defect that came out of the same sitting.
+req("P10", "1", "A re-read is fed the crop the text came from: padding is applied once (D101)",
+    "P10 evaluation, the re-OCR self-test",
+    "tests/test_pipeline.py::TestReocrBlocks::test_the_re_read_is_fed_the_crop_the_text_came_from",
+    "tests/test_pipeline.py::TestReocrBlocks::test_a_re_read_at_unchanged_settings_reproduces_the_text_exactly")
+req("P10", "2", "The MCP endpoint is a line of its own: never clipped, selectable, copyable (D102)",
+    "P10 evaluation, 'truncated due to insufficient width'",
+    "tests/test_p10_interface.py::TestEndpointLine::test_the_endpoint_line_is_never_clipped",
+    "tests/test_p10_interface.py::TestEndpointLine::test_copy_puts_the_endpoint_on_the_clipboard")
+req("P10", "3", "Bind address and port are fields in the panel, and Rebind moves the running "
+                "server — or leaves it exactly where it was (D102)", "P10 evaluation",
+    "tests/test_p10_interface.py::TestBindFields",
+    "tests/test_p10_interface.py::TestRebindALiveServer")
+req("P10", "4", "The Hugging Face token has a field; it stays out of the config and the log (D103)",
+    "P10 evaluation, 'CLI only confuses the typical users'",
+    "tests/test_p10_interface.py::TestHfTokenField::test_setting_it_reaches_the_engine_not_the_config",
+    "tests/test_p10_interface.py::TestHfTokenField::test_the_field_never_shows_the_value")
+req("P10", "5", "A dataset browser: click to display, select to process, one job at a time — "
+                "and the MCP always wins the slot (D104, D105)", "P10 evaluation",
+    "tests/test_p10_interface.py::TestDatasetBrowser::test_clicking_a_filename_displays_it",
+    "tests/test_p10_interface.py::TestDatasetBrowser::test_the_selected_pages_are_processed_one_at_a_time",
+    "tests/test_p10_interface.py::TestDatasetBrowser::test_an_mcp_run_is_refused_while_a_page_is_reading")
+req("P10", "6", "The README walks someone who does not code through a virtual environment",
+    "P10 evaluation", "tests/test_p8_packaging.py::TestReadmeDocumentsTheProduct")
+
 # The publication boundary. Not in PLAN §3 — it arrived with the repository (2026-11-26), and
 # D26 had to be amended (D95) before it could be stated honestly.
 req("PUB", "1", "The repository publishes only what the project may publish: no weights, no "
@@ -571,16 +602,9 @@ FOLLOW_UPS: tuple[tuple[str, str], ...] = (
      "2026-11-26 also found that Issue 2 is already fixed upstream in "
      "unmerged PR #178, so the artefact there is a release request, not a bug report. "
      "`TestTheUpstreamDrafts` goes red if the quoted source moves underneath them"),
-    ("`Pipeline.reocr_blocks` reads a slightly different crop than the run it is re-reading "
-     "(found by the bench self-test, 2026-11-27)",
-     "`run()` stores the padding-adjusted bbox and then reocr pads it a second time, so the "
-     "crop fed to the model is `2 * crop_padding_px` larger than the one the text came from — "
-     "measured at 4 px on the default padding, and enough to change the text of 3 blocks in a "
-     "14-block page with no setting changed. The docstring promises the opposite. The fix is "
-     "one line (`padding=0` in the reocr crop) plus a test that a re-read at unchanged "
-     "settings reproduces the text exactly; it is held because the operator is mid-review of "
-     "the current behaviour and a behaviour change should not arrive inside an evaluation. "
-     "`scripts/bench_models.py` sidesteps it by running both sides through `Pipeline.run()`"),
+    # The re-OCR padding defect that used to sit here is fixed (D96, P10.1): a re-read is now
+    # fed the crop the text came from, held by tests/test_p10_interface.py and the re-read
+    # tests in tests/test_pipeline.py::TestReocrBlocks.
     ("Block colours that differ between two runs of the same page",
      "identity, not correctness: the chips and the table key on `id`, which is stable (D32). "
      "A re-read (`reocr_blocks`) keeps the colours on purpose, which is as far as this goes"),

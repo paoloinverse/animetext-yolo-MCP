@@ -95,6 +95,19 @@ class MainWindow(QMainWindow):
         self._build_body()
         self._build_toolbar()
         self._build_statusbar()
+        #: P10.4: the dataset browser is a dock, not another column in a panel that was already
+        #: 380 px wide, and its queue is the window's own list of paths (see `gui/dataset.py`).
+        self._queue: list = []
+        self._queue_total = 0
+        self._queue_failed = 0
+        self._queue_done = 0
+        self._queue_current = ""
+        self._queue_pumping = False
+        #: True from "queued" until the last queued page settles: what makes the closing
+        #: "batch finished" line a fact about the batch instead of a line that follows any error.
+        self._queue_open = False
+        self._dataset_dock = None
+        self._build_dataset_dock()
         # P9.2: the listing worker reports through this signal — it must not touch a widget from
         # its own thread, and the window is the only thing that knows which widgets exist.
         self.model_list_ready.connect(self.on_model_list)
@@ -105,6 +118,7 @@ class MainWindow(QMainWindow):
         self._apply_view_settings()
         self._set_busy(False)
         self.refresh_engine_badge()
+        self.panel.set_hf_token_state(self.describe_hf_token())
         self._say("Drop an image, press Ctrl+V, or use Browse. Then Generate.")
 
     # -- public API (tests now, the MCP bridge in P7) ------------------------
@@ -257,8 +271,11 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(body)
 
         self.panel = ControlPanel(self._config, body, mock=self._mock)
-        self.panel.setMinimumWidth(300)
-        self.panel.setMaximumWidth(380)
+        # P10.1: 300–380 px was chosen before the panel had an address to show. A URL is the one
+        # string in this column that cannot be abbreviated, so the column grew to fit it; the
+        # endpoint line also wraps, so a long host name is still readable rather than clipped.
+        self.panel.setMinimumWidth(330)
+        self.panel.setMaximumWidth(440)
         self.panel.generate_requested.connect(self.run_now)
         self.panel.cancel_requested.connect(self.cancel)
         self.panel.export_requested.connect(self.export_config)
@@ -266,6 +283,9 @@ class MainWindow(QMainWindow):
         # The panel owns the `gui.*` widgets, the canvas draws them: one connection, so a
         # tick, a slider drag or an imported config all reach the canvas the same way.
         self.panel.view_changed.connect(self._apply_view_settings)
+        self.panel.mcp_copy_requested.connect(self.copy_mcp_endpoint)
+        self.panel.mcp_bind_requested.connect(self.apply_mcp_bind)
+        self.panel.hf_token_requested.connect(self.apply_hf_token)
         row.addWidget(self.panel)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical, body)
@@ -374,6 +394,25 @@ class MainWindow(QMainWindow):
         self.refresh_models_button = QPushButton("Refresh models", bar)
         self.refresh_models_button.clicked.connect(lambda: self.refresh_model_list())
         bar.addWidget(self.refresh_models_button)
+        bar.addSeparator()
+        #: P10.4: the dataset browser is a dock, and a dock nobody can find is not a feature.
+        #: The button opens a folder when nothing is listed yet, and shows/hides the list after.
+        self.dataset_button = QPushButton("Files", bar)
+        self.dataset_button.setCheckable(True)
+        self.dataset_button.setToolTip("Browse a folder of images: click a name to show it, "
+                                       "select some and queue them to process")
+        self.dataset_button.clicked.connect(self._dataset_button_pressed)
+        bar.addWidget(self.dataset_button)
+
+    def _dataset_button_pressed(self, _checked: bool = False) -> None:
+        """Toolbar slot: `clicked` carries a bool, and `open_dataset_folder` reads it as a path."""
+        if self._dataset_dock is None:
+            return
+        if self._dataset_dock.entry_count():
+            self._dataset_dock.setVisible(not self._dataset_dock.isVisible())
+            self.dataset_button.setChecked(self._dataset_dock.isVisible())
+        elif self.open_dataset_folder():
+            self.dataset_button.setChecked(True)
 
     def _build_statusbar(self) -> None:
         bar = self.statusBar()
@@ -517,6 +556,14 @@ class MainWindow(QMainWindow):
                                         source="clipboard")
 
     def cancel(self) -> bool:
+        """Stop the running page — and the batch with it (P10.4).
+
+        One button, one meaning. If Cancel left forty queued pages behind, the button would
+        start the next thing the user just said to stop; `stop_queue` is the separate, explicit
+        action for "this page only" (which is what Cancel *does* mean when nothing is queued).
+        """
+        if self._queue:
+            self.stop_queue()
         return self._bridge.cancel()
 
     # -- job signals --------------------------------------------------------
@@ -536,16 +583,21 @@ class MainWindow(QMainWindow):
         self.refresh_engine_badge()      # a run is what loads the engines (P8)
         self._say(f"{result.block_count} block(s) · detect {result.timing_ms.detect} ms · "
                   f"ocr {result.timing_ms.ocr} ms")
+        self._queue_settled(ok=True)     # P10.4: the batch continues from here
 
     def _on_failed(self, error: StudioError) -> None:
         self._set_busy(False)
         self.refresh_engine_badge()      # a failed load is exactly when the state matters
         self._say(f"{error.code.value}: {error.message}")
+        self._queue_settled(ok=False)    # one bad page does not end a batch
 
     def _on_cancelled(self) -> None:
         self._set_busy(False)
         self.refresh_engine_badge()
         self._say("Cancelled.")
+        self._queue_current = ""
+        self._queue_open = False
+        self._refresh_queue_line()       # Cancel cleared the queue; nothing is waiting
 
     # -- engine warm-up (P8.3) ----------------------------------------------
 
@@ -823,3 +875,287 @@ class MainWindow(QMainWindow):
             self._manager.cancel()
             self._manager.wait(2.0)
         super().closeEvent(event)
+
+    # -- the MCP endpoint: copy it, or move it (P10.2) -----------------------
+
+    def copy_mcp_endpoint(self, text: str) -> None:
+        """Put the endpoint on the clipboard — the line exists so it can be pasted elsewhere."""
+        from PySide6.QtGui import QGuiApplication
+
+        QGuiApplication.clipboard().setText(text or "")
+        self._say(f"Copied {text}" if text else "Nothing to copy: the MCP server is not running")
+
+    def apply_mcp_bind(self, host: str, port: int) -> bool:
+        """Move the running MCP server to a new bind, without restarting the app (P10.2).
+
+        Binding is done once, by the operating system, when the server starts — so "apply" here
+        means stop and start again, and a harness that was connected is dropped. That is the
+        honest reading of a Rebind button. What is *not* honest would be leaving the panel
+        showing an address that nothing listens on: if the new bind fails, the previous one is
+        put back and said out loud, and the config keeps the address that is actually serving.
+        """
+        from ..core.bind import is_bind_host
+
+        host, port = str(host).strip(), int(port)
+        if not is_bind_host(host):
+            self._on_failed(StudioError(
+                ErrorCode.INVALID_ARGUMENT,
+                f"{host!r} is not an address to bind to.",
+                {"hint": "a dotted IPv4 (192.168.1.20), an IPv6 literal in brackets ([::1]), "
+                         "or a host name — no port and no http:// prefix",
+                 "port": port}))
+            return False
+
+        service, server = getattr(self, "mcp_service", None), getattr(self, "mcp_server", None)
+        current = self._config.mcp
+        if service is None or server is None or current.transport != "streamable-http":
+            # Nothing to move (transport none/stdio, or a window built without a server):
+            # remember the address so the next start uses it, and say that is what happened.
+            self._config.mcp.host, self._config.mcp.port = host, port
+            self.panel.set_mcp_bind(host, port)
+            self._say(f"MCP bind set to {host}:{port} for the next start — "
+                      f"transport is {current.transport!r}, so nothing is listening now")
+            return True
+        if (current.host, current.port) == (host, port) and server.running:
+            self.panel.refresh_bind_hint()
+            self._say(f"MCP is already bound to {host}:{port}")
+            return True
+
+        from .app import start_mcp
+
+        previous = (current.host, current.port, current.auth_token)
+        candidate = self.panel.collect_into(self._config)
+        candidate.mcp.host, candidate.mcp.port = host, port
+        server.stop()
+        new_server, info = start_mcp(service, candidate, window=self)
+        if info.get("running"):
+            self.mcp_server = new_server
+            self._config = candidate
+            self.panel.set_mcp_bind(host, port)
+            self._say(f"MCP server rebound to {info['url']} — reconnect your harness")
+            return True
+
+        # The bind failed. Put back what was working before anything else is said.
+        fallback = self.panel.collect_into(self._config)
+        fallback.mcp.host, fallback.mcp.port = previous[0], previous[1]
+        old_server, old_info = start_mcp(service, fallback, window=self)
+        self.mcp_server = old_server if old_info.get("running") else new_server
+        if old_info.get("running"):
+            self._config = fallback
+            self.panel.set_mcp_bind(previous[0], previous[1])
+        failure = info.get("error") or {}
+        self._say(f"MCP could not bind {host}:{port} — "
+                  f"{failure.get('message', 'the address was refused')}; "
+                  f"still on {old_info.get('url') or previous[0]}:{previous[1]}")
+        return False
+
+    # -- the Hugging Face token (P10.3) -------------------------------------
+
+    def apply_hf_token(self, token: str) -> bool:
+        """Hand a typed-in token to the engines. It never enters the config document (D11).
+
+        The engines read it the next time they need the Hub — a download, a variant listing, a
+        model load. A model already in memory keeps the session it has; saying so is better than
+        pretending the token took effect on a model that is already running.
+        """
+        token = str(token or "").strip()
+        targets = [self._manager.detection, self._manager.ocr]
+        applied, loaded = 0, 0
+        for engine in targets:
+            setter = getattr(engine, "set_hf_token", None)
+            if not callable(setter):
+                continue
+            try:
+                if setter(token or None):
+                    applied += 1
+                    if bool(getattr(engine, "is_loaded", False)):
+                        loaded += 1
+            except Exception:                                       # noqa: BLE001
+                continue                                            # a fake that refuses, fine
+        if not applied:
+            self._on_failed(StudioError(ErrorCode.INVALID_ARGUMENT,
+                                        "These engines take no Hugging Face token."))
+            return False
+        if token:
+            self.panel.set_hf_token_state(f"token in memory ({len(token)} characters)")
+            self._say(f"HF token set on {applied} engine(s) — used for the next download or load"
+                      + (f"; {loaded} model(s) already in memory keep their session" if loaded
+                         else ""))
+        else:
+            self.panel.set_hf_token_state("no token in the app")
+            self._say("HF token cleared from the app — falling back to $HF_TOKEN or a token file")
+        return True
+
+    def describe_hf_token(self) -> str:
+        """Where the token in force came from — the source and its length, never the value."""
+        from ..core.model_store import discover_token_file, read_token_file
+
+        for engine in (self._manager.detection, self._manager.ocr):
+            getter = getattr(engine, "hf_token", None)
+            if getter:
+                return f"in use ({len(str(getter))} characters)"
+        import os
+
+        for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+            if (os.environ.get(name) or "").strip():
+                return f"from ${name}"
+        found = discover_token_file()
+        if found is not None and read_token_file(found):
+            return f"from {found.name}"
+        return "none — only needed for the gated detection repo"
+
+    # -- the dataset browser and its queue (P10.4) --------------------------
+
+    def _build_dataset_dock(self) -> None:
+        from .dataset import DatasetDock
+
+        dock = DatasetDock(self)
+        dock.display_requested.connect(self.show_dataset_entry)
+        dock.queue_requested.connect(self.queue_paths)
+        dock.stop_requested.connect(self.stop_queue)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        # Visible from the start (P10.4): a browser that has to be discovered is not a browser.
+        # `Files…` hides it again, and a dock the user closed stays closed for the session.
+        dock.setVisible(True)
+        self._dataset_dock = dock
+
+    @property
+    def dataset_dock(self):
+        return self._dataset_dock
+
+    def open_dataset_folder(self, path=None) -> bool:
+        """Browse for (or hand over) a folder of images and list it (P10.4)."""
+        from .dataset import list_images
+
+        if path is None:
+            start = self._config.paths.last_image_dir or str(Path.cwd())
+            path = QFileDialog.getExistingDirectory(self, "Open a folder of images", start)
+        if not path:
+            return False
+        found = list_images(path)
+        self._dataset_dock.set_entries(path, found)
+        self._dataset_dock.setVisible(True)
+        self._say(f"{len(found)} image(s) in {path}"
+                  + (" — click a name to show it, select some to process" if found
+                     else " — no readable image names here"))
+        return True
+
+    def show_dataset_entry(self, path: str) -> bool:
+        """Display one file from the browser. Refused while a job owns the page."""
+        if self._manager.is_busy:
+            self._say("a job is running — Cancel first, or queue the file instead")
+            return False
+        return self.load_path(path)
+
+    def queue_paths(self, paths: list) -> int:
+        """Queue files to run one after another. The queue is the window's, not the MCP's.
+
+        The single-flight rule (D43) still owns the machine: one job at a time, and an MCP
+        request that arrives mid-batch is answered `BUSY` exactly as it is for a second human
+        click — the documented contract, unchanged, because a harness branches on that code and a
+        silently queued tool call is a tool call that answers late. What the queue adds is
+        patience on *this* side: when the slot is held by someone else, the next page waits for
+        the next free moment instead of giving up, so a harness can take the engine between pages
+        and the batch picks up afterwards.
+        """
+        fresh = [str(p) for p in paths if str(p)]
+        if not fresh:
+            return 0
+        self._queue.extend(fresh)
+        self._queue_total += len(fresh)
+        self._queue_open = True
+        if self._dataset_dock is not None:
+            self._dataset_dock.setVisible(True)
+        self._say_queue(f"queued {len(self._queue)} page(s)")
+        self._pump_queue()
+        return len(fresh)
+
+    def stop_queue(self) -> int:
+        """Drop what has not started. A running page is left alone — Cancel stops that."""
+        dropped, self._queue = len(self._queue), []
+        self._queue_open = False
+        self._refresh_queue_line()
+        self._say(f"queue stopped — {dropped} page(s) dropped" if dropped else "queue is empty")
+        return dropped
+
+    def _pump_queue(self) -> None:
+        """Start the next queued page if — and only if — the machine is free."""
+        if self._queue_pumping:
+            return                      # a failure inside the loop already loops
+        if not self._queue or self._manager.is_busy:
+            return                      # busy: the next job-finished signal pumps again
+        self._queue_pumping = True
+        try:
+            while self._queue and not self._manager.is_busy:
+                path = self._queue.pop(0)
+                self._queue_current = path
+                if self._dataset_dock is not None:
+                    self._dataset_dock.set_queue_state(
+                        len(self._queue), self._queue_total, done=self._queue_done,
+                        running=Path(path).name, failed=self._queue_failed)
+                if not self.load_path(path):
+                    # `load_path` has already reported it, and that report ran the settle path;
+                    # count the miss and take the next file rather than unwinding a stack.
+                    self._note_queued_result(path, ok=False)
+                    continue
+                self.run_now()
+                return
+        finally:
+            self._queue_pumping = False
+        self._refresh_queue_line()
+
+    def _note_queued_result(self, path: str, *, ok: bool) -> None:
+        """One queued page settled: tick it in the list and count it.
+
+        Counted here and not derived from "queued minus pending", because pending goes to zero the
+        moment the last page *starts*: the tally a user reads has to answer "how many came back",
+        which is only known when the job finishes.
+        """
+        if not self._queue_current or str(path) != self._queue_current:
+            return                      # nothing of ours is in flight: an MCP run, or a failed
+                                        # config import — neither is a page that came back bad
+        self._queue_current = ""
+        if ok:
+            self._queue_done += 1
+        else:
+            self._queue_failed += 1
+        if self._dataset_dock is not None:
+            self._dataset_dock.mark_result(path, ok)
+
+    def _queue_settled(self, *, ok: bool = True) -> None:
+        """Called after any job settles: finished, failed, or cancelled.
+
+        Failure is not the end of a batch: one unreadable page must not cost the other forty.
+        Cancellation is — the button that stops the run is the button that stops the batch.
+        """
+        from PySide6.QtCore import QTimer
+
+        self._note_queued_result(self._queue_current, ok=ok)
+        if self._queue:
+            # Deferred one turn on purpose. The worker still holds the slot while its own
+            # `finished` signal is being delivered, so a pump from in here would read
+            # `is_busy`, give up, and leave the batch stopped with pages still queued.
+            self._say_queue(f"{self._queue_done} of {self._queue_total} page(s) done")
+            QTimer.singleShot(0, self._pump_queue)
+        elif self._queue_open and not self._queue_current:
+            self._queue_open = False
+            self._refresh_queue_line()
+            self._say_queue(f"batch finished — {self._queue_done} read"
+                            + (f", {self._queue_failed} failed" if self._queue_failed else ""))
+        else:
+            self._refresh_queue_line()
+
+    def _refresh_queue_line(self) -> None:
+        if self._dataset_dock is not None:
+            self._dataset_dock.set_queue_state(len(self._queue), self._queue_total,
+                                               done=self._queue_done,
+                                               failed=self._queue_failed)
+
+    def _say_queue(self, message: str) -> None:
+        """Status line, with the batch tally appended while a batch is in progress."""
+        self._refresh_queue_line()
+        tally = ""
+        if self._queue_total:
+            tally = f"  [batch {self._queue_done}/{self._queue_total}"
+            tally += f", {self._queue_failed} failed]" if self._queue_failed else "]"
+        self._say(message + tally)

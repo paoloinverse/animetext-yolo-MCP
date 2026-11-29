@@ -68,7 +68,6 @@ class TestValidation:
         ({"gui": {"fill_opacity": -0.1}}, "gui.fill_opacity"),
         ({"gui": {"zoom_mode": "stretch"}}, "gui.zoom_mode"),
         ({"gui": {"zoom_percent": 5}}, "gui.zoom_percent"),
-        ({"mcp": {"port": 0}}, "mcp.port"),
         ({"mcp": {"port": 70000}}, "mcp.port"),
         ({"mcp": {"transport": "grpc"}}, "mcp.transport"),
         ({"mcp": {"host": ""}}, "mcp.host"),
@@ -192,7 +191,9 @@ class TestFiles:
         assert any(w["message"].startswith("missing key") for w in report["warnings"])
 
         bad = tmp_path / "bad2.json"
-        bad.write_text('{"mcp": {"port": 0}}', encoding="utf-8")
+        # -1, not 0: port 0 is valid on purpose — it means "any free port", which is what the
+        # README tells someone with a taken port to reach for (P10).
+        bad.write_text('{"mcp": {"port": -1}}', encoding="utf-8")
         report = validate_config_file(bad)
         assert not report["valid"]
         assert any(i["path"] == "mcp.port" for i in report["errors"])

@@ -66,6 +66,19 @@ from animetext_studio.core.types import (                                    # n
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "examples" / "sample_page.png"
 SCANS = sorted((ROOT / "sample_scans").glob("*.jpg"))
+
+
+def _has_ink(path) -> bool:
+    """False when the page is one flat colour (P10: a blank sample is not a bug).
+
+    Reads a 64×64 grey thumbnail and asks whether anything varies. This is not content
+    inspection — the standing rule here is that nobody reads these pages — it is the difference
+    between "the detector found nothing on this page" and "there was nothing on this page".
+    """
+    from PIL import Image, ImageStat
+
+    with Image.open(str(path)) as image:
+        return ImageStat.Stat(image.convert("L").resize((64, 64))).stddev[0] > 1.0
 MODEL = "yolo12m_animetext"
 
 #: What `scripts/make_sample_image.py` draws on `examples/sample_page.png`. Used as a canary
@@ -676,6 +689,11 @@ class TestRealPages:
     @pytest.mark.parametrize("scan", SCANS[:3], ids=lambda p: p.name)
     def test_a_real_page_is_detected_into_a_valid_document(self, engines, real_config, scan,
                                                            validate):
+        if not _has_ink(scan):
+            # A page with no ink is not a detector failure. `sample_scans/` is gitignored local
+            # data, and a local set can hold a blank separator; asserting "at least one box"
+            # about a flat white page measures the sample, so it is skipped, by name and reason.
+            pytest.skip(f"{scan.name} is a blank page — there is nothing there to detect")
         result = Pipeline(engines.detection, engines.ocr, real_config).run_file(
             str(scan), ocr_enabled=False)
         document = validate(result.to_dict(), f"({scan.name}, stage one)")

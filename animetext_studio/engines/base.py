@@ -185,6 +185,9 @@ class BaseDetectionEngine:
         self._detail = ""
         self._backend = backend
         self._device = device
+        #: The Hugging Face token this engine was handed (P10.3). In memory only: it is not a
+        #: config field, so it is never exported, never logged, never written to a file (D11).
+        self._hf_token: Optional[str] = None
 
     def status(self) -> EngineStatus:
         with self._lock:
@@ -212,6 +215,28 @@ class BaseDetectionEngine:
 
     #: imgutils' own fallback when a repo ships no threshold.json (YOLO official default)
     FALLBACK_SCORE_THRESHOLD = 0.25
+
+    @property
+    def is_loaded(self) -> bool:
+        """A model is in memory right now."""
+        return self._state is EngineState.READY
+
+    @property
+    def hf_token(self) -> Optional[str]:
+        """The token in force, or None to fall back to $HF_TOKEN / a token file."""
+        return getattr(self, "_hf_token", None)
+
+    def set_hf_token(self, token: Optional[str]) -> bool:
+        """Adopt — or, with empty text, forget — a token typed into the panel (P10.3).
+
+        A token is only ever read at the Hub door: a download, a variant listing, a model load.
+        So a model already sitting in memory keeps the session it opened with, and the GUI says
+        that rather than implying the change reached a running model. Returns True when the
+        engine keeps tokens at all, which every detection engine does.
+        """
+        value = str(token).strip() if token else ""
+        self._hf_token = value or None
+        return True
 
     def list_models(self) -> list[dict[str, Any]]:
         raise NotImplementedError

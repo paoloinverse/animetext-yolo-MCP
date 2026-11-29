@@ -52,7 +52,9 @@ class TestFoundationActions:
 
     def test_validate_bad_exit_2(self, tmp_path, capsys):
         path = tmp_path / "cfg.json"
-        path.write_text('{"mcp": {"port": 0}}', encoding="utf-8")
+        # -1 rather than 0: port 0 is valid ("any free port"), and the README sends someone with
+        # a taken port there — it must not also be the example of an invalid config.
+        path.write_text('{"mcp": {"port": -1}}', encoding="utf-8")
         assert main(["--validate-config", str(path)]) == 2
         assert json.loads(capsys.readouterr().out)["valid"] is False
 

@@ -1366,8 +1366,10 @@ def test_an_error_document_survives_a_round_trip_even_from_another_version():
 
 def test_the_activity_log_records_every_service_failure_exactly_once():
     service = fresh_service()
+    # -1, not 0: port 0 is a valid config now ("any free port", the documented escape), so the
+    # third refusal has to be a port that really is out of range.
     for patch in ({"detection": {"iou_threshold": 42}}, {"ocr": {"device": "tpu"}},
-                  {"mcp": {"port": 0}}):
+                  {"mcp": {"port": -1}}):
         with pytest.raises(StudioError):
             # `execute`, not `apply_config_patch`: the log is the record of *calls*, and it is
             # the dispatch wrapper that writes one entry per call, success or failure.

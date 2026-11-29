@@ -46,11 +46,41 @@ Two properties hold everywhere:
 **Python 3.10 – 3.13.** Detection does not load on 3.14 yet — the reason and the workaround are
 under [Troubleshooting](#troubleshooting).
 
+### Create a virtual environment first (recommended)
+
+A virtual environment is a private folder of packages for this one project. It keeps the app's
+dependencies away from your system Python, and it gives you a clean way to start over. You
+create it once and then *enter* it in every terminal you open for this project — the only sign
+you are inside one is `(.venv)` at the start of your prompt.
+
 ```bash
 git clone https://github.com/paoloinverse/animetext-yolo-MCP.git
 cd animetext-yolo-MCP
+
+python3 -m venv .venv        # Windows: `py -3 -m venv .venv`, or `python -m venv .venv`
+```
+
+Now enter it — the command differs by platform, and using the wrong one changes nothing at all
+(you would quietly still be installing into your system Python):
+
+| You are on | Run |
+|---|---|
+| macOS or Linux (bash, zsh) | `source .venv/bin/activate` |
+| Windows, PowerShell | `.venv\Scripts\Activate.ps1` |
+| Windows, Command Prompt | `.venv\Scripts\activate.bat` |
+
+Then install, with the environment's own pip so the upgrade lands in the environment:
+
+```bash
+python -m pip install --upgrade pip
 pip install -e ".[gui,detect,ocr,mcp]"        # or ".[all]"
 ```
+
+`deactivate` leaves it again, and deleting the `.venv` folder deletes the whole install — which
+is why it is worth having. `scripts/setup_dev.sh --venv` does all of the above (plus the
+`dghs-imgutils` wrinkle below) in one go, and prints the activation line you need.
+
+### Install the package
 
 | Extra | Pulls in | Needed for |
 |---|---|---|
@@ -229,20 +259,23 @@ offline and how you can wire an agent before the model finishes loading.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────┐
-│ [MOCK/REAL ENGINES] [OFFLINE] [MCP: 127.0.0.1:8765/mcp] [engines: …] [models: …]│
-│ Browse…  Generate  Cancel │ Export config…  Import config…                     │
+│ [MOCK/REAL ENGINES] [OFFLINE] [engines: …] [models: …]                          │
+│ MCP  http://127.0.0.1:8765/mcp  [auth]                        [Copy]           │
+│ Browse…  Generate  Cancel │ Export config…  Import config… │ Files…            │
 ├──────────────┬─────────────────────────────────────────────────────────────────┤
-│ Detection    │  Input                    ┌─────────────────────────────────┐   │
-│  model ▾     │   preview · Browse…       │  canvas   [Fit][100%][Save PNG…] │   │
-│  IoU ──●──   ├───────────────────────────│  (boxes, labels, hover panel)      │   │
-│  Score ──●── │  Output                   ├─────────────────────────────────┤   │
-│  [Recommended]│  12 block(s) · yolo12m…  │  # │ score │ text / error │ flags │   │
-│ OCR          │                           ├─────────────────────────────────┤   │
-│  device ▾    │                           │  JSON  [Copy all][Copy block]…   │   │
-│  max patches ▾│                          └─────────────────────────────────┘   │
-│  batch/tokens│  ─────────────────────────────────────────────────────────────── │
-│ Layout/View  │  MCP activity            time │ tool │ outcome │ ms │ detail      │
-│ Run/Config   │  ─────────────────────────────────────────────────────────────── │
+│ MCP server   │  Input                    ┌─────────────────────────────────┐   │
+│  bind ▾ port │   preview · Browse…       │  canvas   [Fit][100%][Save PNG…] │   │
+│  [Rebind]    ├───────────────────────────│  (boxes, labels, hover panel)      │   │
+│ Access       │  Output                   ├─────────────────────────────────┤   │
+│  hf token 👁  │  12 block(s) · yolo12m…  │  # │ score │ text / error │ flags │   │
+│ Detection    │                           ├─────────────────────────────────┤   │
+│  IoU ──●──   │                           │  JSON  [Copy all][Copy block]…   │   │
+│  Score ──●── │                           └─────────────────────────────────┘   │
+│ OCR · Layout │  ─────────────────────────────────────────────────────────────── │
+│ View · Run   │  MCP activity            time │ tool │ outcome │ ms │ detail      │
+│ Config       │  ─────────────────────────────────────────────────────────────── │
+│              │  Dataset (dock)   folder ▾  ☐ save each document to…            │
+│              │  ✓ 001.png  ✓ 002.png  · 003.png   [Process][Stop]  2 of 3 done │
 ├──────────────┴─────────────────────────────────────────────────────────────────┤
 │ status text                                        stage ▸ 62%  ▓▓▓▓▓░░░░░     │
 └────────────────────────────────────────────────────────────────────────────────┘
@@ -254,12 +287,31 @@ offline and how you can wire an agent before the model finishes loading.
 already have and runs OCR on it — the detector is not asked twice — and **Refresh models** asks
 the repo for its variant list again without waiting for a restart.
 
-**Controls.** *Detection*: variant, IoU, and score threshold — **Recommended** applies that
+**Getting a folder of pages read:** **Files…** opens the dataset dock — pick a folder and every
+image in it is listed, in natural order (`002` before `10`). **Click a filename to look at
+it**; click no more than you want, then **Process** to queue exactly those (or **All** for the
+whole folder). The queue is the window's own: it runs **one page at a time**, through the same
+single job path as Generate, ticks each file as it finishes, marks a failed one with `✗` and
+keeps going, and says `2 of 3 done` while it works. **Stop** empties the queue and the page being
+read finishes normally; **Cancel** stops the whole batch. Tick **save each document to…** and
+each finished page is also written as `<name>.animetext.json` into a folder you choose — the
+window itself only ever shows one result at a time.
+
+The dock is local to the window: it adds no MCP tool and changes no contract. Which matters the
+other way round — while a page from the queue is being read, the machine *is* busy, so an MCP
+`run_pipeline` in that moment is refused with `BUSY` and the incumbent's `job_id`, exactly as
+before. Queueing the remote call instead would move the refusal into a timeout and break the
+single-flight rule the harness is written against, so the MCP wins: it is refused, and the GUI
+queue yields the next slot to it rather than racing for it.
+
+**Controls.** *MCP server*: the bind address and the port, with **Rebind** — see below. *Access*:
+the Hugging Face token, for the gated detection repo, in a field instead of a flag — see below.
+*Detection*: variant, IoU, and score threshold — **Recommended** applies that
 variant's F1-optimal score from the repo's `threshold.json`. *OCR*: device, patch budget,
 batch size, `max_new_tokens`, crop padding, NFKC normalisation. *Layout*: reading order
 (`manga_rtl` rows top→bottom, boxes right→left · `top_to_bottom` · `score`). *View*: overlay,
 labels, fill opacity, fit/percent zoom. Everything you touch is the live config an MCP client
-sees, and vice versa.
+sees, and vice versa — the token excepted, deliberately, because a token is not configuration.
 
 **On the canvas.** Click a box to select it; hover for a panel with the full text; Ctrl+wheel
 to zoom; **Save annotated PNG…** bakes the boxes at full resolution. Label chips are
@@ -277,13 +329,35 @@ matters:
 Both are *observations*: they change nothing about the run, and both are in the JSON
 (`blocks[].flags`, `blocks[].contained_in`).
 
-**Badges.** `MOCK ENGINES` / `REAL ENGINES`, `OFFLINE`, `MCP: <url>` (or `MCP: failed` — a
-server that cannot bind never takes the window down), `engines: det yolo12m · ocr hayai`
-so a warmed studio is distinguishable from an empty one at a glance, and `models: presets — <why>`
+**Badges.** `MOCK ENGINES` / `REAL ENGINES`, `OFFLINE`, `engines: det yolo12m · ocr hayai` so a
+warmed studio is distinguishable from an empty one at a glance, and `models: presets — <why>`
 while the variant list is the one this app ships rather than the one the repo served. That last
 one appears the moment the repo stops answering and disappears when it does; it is the same
 boolean an MCP client reads as `engines[].model_list_is_fallback`, so the window and the wire
 cannot disagree about where the five model names came from.
+
+**The MCP line** has a row to itself, because it is the one string in the panel that cannot be
+abbreviated: `MCP: http://127.0.0.1:8765/mcp`, with `[auth]` when a bearer token is required and
+`[!]` when the bind is wider than loopback. It is selectable, and **Copy** puts the bare URL on
+the clipboard for a harness config. It always shows the address that *answers*, never the one a
+field is about to ask for.
+
+**MCP server** holds the two fields that line is derived from: the bind address (an editable
+list — loopback, the wildcards, and this machine's own interface addresses, so a second machine
+on a direct cable is a click rather than a reading of `ip addr`) and the port. **Rebind** moves
+the *running* server onto them without restarting the app: clients drop and reconnect, and the
+line, `get_status` and an exported config all follow the new address. A bind that fails — the
+port is taken, the address is not yours — leaves the server exactly where it was and says so.
+Binding beyond `127.0.0.1` is the operator's call and is never a quiet one: it warns on stderr,
+marks the line `[!]`, and the panel suggests setting `mcp.auth_token` alongside it.
+
+**Access** has the Hugging Face token field, for the gated detection repo. It is masked (with a
+**Show** toggle to check what you pasted), it is *not* part of the config — never exported, never
+written to a file, never in the activity log — and the hint under it says where a token is
+already coming from (`$HF_TOKEN`, a token file, the command line) without printing it. A token
+you type here is used for the next download or model load; weights already in memory keep their
+session. Nothing is needed for the on-disk bundle: the field exists for a machine that has no
+bundle and has been given the terms.
 
 **The MCP activity dock** is the point of the whole design: every remote call is a row — time,
 tool, redacted arguments, outcome, duration — and the widget it touched flashes. When an agent
@@ -409,7 +483,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http \
 A refusal is a result. Every way the app can say *no* — 91 named faults across eight entry
 points, each one a test — is in **[docs/ERROR-MATRIX.md](docs/ERROR-MATRIX.md)**.
 
-And every promise the plan made is accounted for: **132 requirements, each with the test or
+And every promise the plan made is accounted for: **138 requirements, each with the test or
 command that proves it**, in **[docs/QA.md](docs/QA.md)** (generated from
 `tests/test_p8_qa.py`, so a row whose evidence disappeared fails the suite).
 

@@ -384,7 +384,8 @@ class Pipeline:
 
         The image is a required argument because the app keeps the *document*, not the pixels: the
         same file (or the same bytes) has to come back in. Boxes are re-cropped from the stored
-        (already padding-adjusted) bbox, so the crop is the one the text came from.
+        (already padding-adjusted) bbox **with no padding of its own** (P10.1), so the crop is the
+        one the text came from.
         """
         ids = self._selected_ids(result, block_ids)
         if not isinstance(image, Image.Image):
@@ -408,8 +409,12 @@ class Pipeline:
         errors: dict[int, dict[str, Any]] = {}
         bar.emit("crop", 0, f"cropping {len(ids)} block(s)")
         for block_id in ids:
-            piece, effective = crop_pair(image, by_id[block_id].bbox,
-                                         padding=cfg.ocr.crop_padding_px)
+            # P10.1, the defect the P9 bench self-test found: `block.bbox` is the *effective* box
+            # (padded and clamped by `run()`, D38), so padding it a second time fed the model a
+            # crop `2 * crop_padding_px` larger than the one the stored text came from — and a
+            # re-read at unchanged settings changed the text. Padding is applied once, here it is
+            # zero, and a re-read with nothing else changed now reproduces the text exactly.
+            piece, effective = crop_pair(image, by_id[block_id].bbox, padding=0)
             if is_ocr_worthy(effective, min_side=MIN_CROP_SIDE, min_area=floor):
                 crops.append((block_id, piece))
             else:

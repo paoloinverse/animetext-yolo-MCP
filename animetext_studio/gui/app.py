@@ -137,14 +137,21 @@ def run_gui(args, config: AppConfig, *, smoke: bool = False) -> int:
             manager.wait(2.0)
             return 0
         finally:
-            server.stop()
+            _live_server(window, server).stop()
             window.job_bridge.shutdown()
     try:
         return int(app.exec())
     finally:
-        server.stop()
+        # The window may have rebound the server (P10.2), so what has to be stopped is whichever
+        # object is live now, not the one this function started.
+        _live_server(window, server).stop()
         window.job_bridge.shutdown()
         manager.wait(2.0)
+
+
+def _live_server(window, fallback):
+    """Whichever `StudioServer` the window holds, or the one started here."""
+    return getattr(window, "mcp_server", None) or fallback
 
 
 def not_installed_error() -> StudioError:

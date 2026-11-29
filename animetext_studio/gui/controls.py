@@ -7,14 +7,17 @@ state crosses the boundary — so a test can set the whole panel without touchin
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QSizePolicy,
 )
 
+from ..core.bind import BIND_SUGGESTIONS, is_bind_host
 from ..core.config import AppConfig, MODEL_PRESETS
 from ..core.pipeline import order_detections  # noqa: F401  (documents the modes live here)
 
@@ -59,6 +62,12 @@ class ControlPanel(QWidget):
     model_changed = Signal(str)
     #: any `gui.*` widget moved — the window pushes the new view settings to the canvas
     view_changed = Signal()
+    #: P10.2: the endpoint line was clicked with Copy — carries the text to put on the clipboard
+    mcp_copy_requested = Signal(str)
+    #: P10.2: "Rebind" was pressed — the window moves the running server to (host, port)
+    mcp_bind_requested = Signal(str, int)
+    #: P10.3: an HF token was typed in — the window hands it to the engines, never to the config
+    hf_token_requested = Signal(str)
 
     def __init__(self, config: Optional[AppConfig] = None, parent: Optional[QWidget] = None,
                  *, mock: bool = False) -> None:
@@ -70,6 +79,8 @@ class ControlPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.addWidget(self._badges())
+        layout.addWidget(self._server_group())
+        layout.addWidget(self._access_group())
         layout.addWidget(self._detection_group())
         layout.addWidget(self._ocr_group())
         layout.addWidget(self._order_group())
@@ -82,13 +93,23 @@ class ControlPanel(QWidget):
     # -- building blocks ----------------------------------------------------
 
     def _badges(self) -> QWidget:
+        """Two rows, not one: the short state badges, then the MCP endpoint on a row of its own.
+
+        P10.1 found the reason by looking at a real window: five labels in one QHBoxLayout inside
+        a 380 px column, so the one line a user actually needs to read — the address a harness
+        dials — was given ~100 px of the ~215 px its text needs, and arrived cut in half. The
+        short badges can be squeezed and still say their piece; a URL cannot, so it got the row.
+        It is also selectable and has a Copy button, because the whole point of the line is to
+        paste it somewhere else.
+        """
         box = QWidget(self)
-        row = QHBoxLayout(box)
-        row.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(2)
+
         self.mock_badge = QLabel("MOCK ENGINES" if self._mock else "REAL ENGINES", box)
         self.offline_badge = QLabel("", box)
-        #: P7 flips this to "MCP :8765"; until then it states the truth (not started).
-        self.mcp_badge = QLabel("MCP: off", box)
         #: P8: engine state must be visible — `unload_engines` used to leave no trace on
         #: screen but a log row. `MainWindow.refresh_engine_badge()` owns the wording.
         self.engines_badge = QLabel("engines: —", box)
@@ -96,16 +117,54 @@ class ControlPanel(QWidget):
         #: rather than the repo. Empty otherwise, so it is never noise — it only appears when the
         #: list is a fallback, which is exactly when a user picks a model and should know.
         self.models_badge = QLabel("", box)
-        for badge in (self.mock_badge, self.offline_badge, self.mcp_badge, self.engines_badge,
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        for badge in (self.mock_badge, self.offline_badge, self.engines_badge,
                       self.models_badge):
             badge.setObjectName("badge")
             row.addWidget(badge)
         row.addStretch(1)
+        grid.addLayout(row, 0, 0, 1, 2)
+
+        #: P7 flips this to "MCP: http://…"; until then it states the truth (not started).
+        self.mcp_badge = QLabel("MCP: off", box)
+        self.mcp_badge.setObjectName("badge")
+        self.mcp_badge.setWordWrap(True)      # wrap rather than clip: a half a URL is no use
+        self.mcp_badge.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                               | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.mcp_badge.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                     QSizePolicy.Policy.Preferred)
+        self.mcp_copy_button = QPushButton("Copy", box)
+        self.mcp_copy_button.setToolTip("Copy the MCP endpoint to the clipboard — it is what a "
+                                        "harness needs to connect")
+        self.mcp_copy_button.setEnabled(False)
+        self.mcp_copy_button.clicked.connect(self._copy_mcp_endpoint)
+        grid.addWidget(self.mcp_badge, 1, 0)
+        grid.addWidget(self.mcp_copy_button, 1, 1, Qt.AlignmentFlag.AlignRight)
+        self._mcp_endpoint = ""
         return box
 
     def set_mcp_status(self, text: str) -> None:
-        """Called by the MCP server (P7) when it starts/stops."""
-        self.mcp_badge.setText(text or "MCP: off")
+        """Called by the MCP server (P7) when it starts/stops/rebinds.
+
+        The endpoint is pulled out of the text as it goes by, so every existing caller keeps
+        working and the Copy button always has the live address — the one that answers, not the
+        one a field is about to ask for.
+        """
+        text = (text or "MCP: off").strip()
+        self.mcp_badge.setText(text)
+        found = re.search(r"https?://[^\s]+", text)
+        self._mcp_endpoint = found.group(0).rstrip(",;.)") if found else ""
+        self.mcp_copy_button.setEnabled(bool(self._mcp_endpoint))
+        self.refresh_bind_hint()
+
+    def mcp_endpoint(self) -> str:
+        """The address the running server answers on ("" when there is none)."""
+        return self._mcp_endpoint
+
+    def _copy_mcp_endpoint(self) -> None:
+        self.mcp_copy_requested.emit(self.mcp_endpoint() or self.mcp_badge.text())
 
     def set_engine_status(self, text: str) -> None:
         """Show the engine state (P8). Empty text restores the neutral placeholder."""
@@ -373,6 +432,10 @@ class ControlPanel(QWidget):
             if zoom_index >= 0:
                 self.zoom_combo.setCurrentIndex(zoom_index)
             self.zoom_spin.setValue(int(config.gui.zoom_percent))
+            # P10.2: the bind fields describe the server, and an imported config carries them —
+            # so they are filled here and `refresh_bind_hint()` says whether the running server
+            # agrees with them.
+            self.set_mcp_bind(config.mcp.host, config.mcp.port)
         finally:
             self._programmatic = False
         self.set_offline(bool(config.paths.offline))
@@ -407,3 +470,138 @@ class ControlPanel(QWidget):
     def set_offline(self, offline: bool) -> None:
         self.offline_badge.setText("OFFLINE" if offline else "")
         self.offline_badge.setVisible(bool(offline))
+
+    # -- MCP server (P10.2) -------------------------------------------------
+    #
+    # The bind address used to be a CLI flag or a key in a JSON file, which left the one person
+    # who has to type the address into a harness with no way to see or change it. Two fields and
+    # a button fix that; the line at the top of this panel is what they describe.
+
+    def _server_group(self) -> QWidget:
+        box = QGroupBox("MCP server", self)
+        form = QFormLayout(box)
+        self.mcp_host_combo = QComboBox(box)
+        self.mcp_host_combo.setEditable(True)
+        self.mcp_host_combo.addItems(list(BIND_SUGGESTIONS))
+        self.mcp_host_combo.setToolTip(
+            "Which interface the MCP server listens on.\n"
+            "127.0.0.1 — this machine only (the default, and the safe one).\n"
+            "A machine's own address on a link you control — reachable from the other end of it.\n"
+            "0.0.0.0 — every interface: on a machine with any other network, set mcp.auth_token.")
+        self.mcp_host_combo.currentTextChanged.connect(lambda *_: self.refresh_bind_hint())
+        form.addRow("Bind address", self.mcp_host_combo)
+
+        self.mcp_port_spin = QSpinBox(box)
+        # 0 is allowed because the server honours it: "bind anything free", which is the quickest
+        # way out of a taken port and the one the README already offers on the command line.
+        self.mcp_port_spin.setRange(0, 65535)
+        self.mcp_port_spin.setSpecialValueText("0 (any free port)")
+        self.mcp_port_spin.setValue(8765)
+        self.mcp_port_spin.valueChanged.connect(lambda *_: self.refresh_bind_hint())
+        form.addRow("Port", self.mcp_port_spin)
+
+        self.mcp_rebind_button = QPushButton("Rebind", box)
+        self.mcp_rebind_button.setToolTip(
+            "Stop the server and start it again on the address above. Connected harnesses are "
+            "dropped and must reconnect; if the new address cannot be bound, the previous one "
+            "is restored and nothing is lost.")
+        self.mcp_rebind_button.clicked.connect(self._rebind_pressed)
+        form.addRow("", self.mcp_rebind_button)
+
+        self.mcp_bind_hint = QLabel("", box)
+        self.mcp_bind_hint.setObjectName("hint")
+        self.mcp_bind_hint.setWordWrap(True)
+        form.addRow("", self.mcp_bind_hint)
+        return box
+
+    def mcp_bind_values(self) -> tuple:
+        """(host, port) as the fields read right now — not necessarily what is bound."""
+        return (self.mcp_host_combo.currentText().strip() or "127.0.0.1",
+                int(self.mcp_port_spin.value()))
+
+    def set_mcp_bind(self, host: str, port: int) -> None:
+        """Fill the two fields from a config document, without firing a rebind."""
+        self._programmatic = True
+        try:
+            index = self.mcp_host_combo.findText(str(host))
+            if index >= 0:
+                self.mcp_host_combo.setCurrentIndex(index)
+            else:
+                self.mcp_host_combo.setEditText(str(host))
+            self.mcp_port_spin.setValue(int(port))
+        finally:
+            self._programmatic = False
+        self.refresh_bind_hint()
+
+    def refresh_bind_hint(self) -> None:
+        """Say what the fields and the running server do not agree about (live, as you type)."""
+        host, port = self.mcp_bind_values()
+        if not is_bind_host(host):
+            self.mcp_bind_hint.setText("Not an address: a dotted IPv4, an IPv6 literal in "
+                                       "brackets, or a host name — no port, no http://")
+            return
+        if self._mcp_endpoint:
+            want = f"http://{host}:{port}/mcp"
+            if self._mcp_endpoint.rstrip("/") != want.rstrip("/"):
+                self.mcp_bind_hint.setText(f"the server is still on {self._mcp_endpoint} — "
+                                           f"press Rebind for {want}")
+                return
+        self.mcp_bind_hint.setText("")
+
+    def _rebind_pressed(self) -> None:
+        self.mcp_bind_requested.emit(*self.mcp_bind_values())
+
+    # -- access (P10.3) -----------------------------------------------------
+
+    def _access_group(self) -> QWidget:
+        box = QGroupBox("Access", self)
+        form = QFormLayout(box)
+        self.hf_token_edit = QLineEdit(box)
+        self.hf_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.hf_token_edit.setClearButtonEnabled(True)
+        self.hf_token_edit.setPlaceholderText("hf_…")
+        self.hf_token_edit.setToolTip(
+            "A Hugging Face token, for the gated detection repo when the weights are not on "
+            "disk. It lives in memory for this run only: never written to a config file, never "
+            "in an export, never in a log. The OCR model and the bundled weights are public and "
+            "need nothing here.")
+        self.hf_token_edit.textChanged.connect(self._token_state_changed)
+        self.hf_token_show_check = QCheckBox("Show", box)
+        self.hf_token_show_check.setToolTip("Reveal what you typed, to check it")
+        self.hf_token_show_check.toggled.connect(self._token_echo_changed)
+        token_row = QHBoxLayout()
+        token_row.addWidget(self.hf_token_edit, 1)
+        token_row.addWidget(self.hf_token_show_check)
+        form.addRow("HF token", token_row)
+
+        self.hf_token_button = QPushButton("Use token", box)
+        self.hf_token_button.setToolTip(
+            "Hand the token to the engines. Empty text and press again to forget it and fall "
+            "back to $HF_TOKEN or a token file.")
+        self.hf_token_button.clicked.connect(self._token_pressed)
+        form.addRow("", self.hf_token_button)
+
+        self.hf_token_status = QLabel("", box)
+        self.hf_token_status.setObjectName("hint")
+        self.hf_token_status.setWordWrap(True)
+        form.addRow("", self.hf_token_status)
+        return box
+
+    def hf_token_value(self) -> str:
+        return self.hf_token_edit.text().strip()
+
+    def set_hf_token_state(self, text: str) -> None:
+        """What the engines have now — the source and its length, never the value."""
+        self.hf_token_status.setText(text)
+        self.hf_token_edit.setPlaceholderText("hf_…" if not text else text)
+
+    def _token_echo_changed(self, shown: bool) -> None:
+        self.hf_token_edit.setEchoMode(QLineEdit.EchoMode.Normal if shown
+                                       else QLineEdit.EchoMode.Password)
+
+    def _token_state_changed(self, _text: str) -> None:
+        if not self._programmatic:
+            self.hf_token_button.setEnabled(True)
+
+    def _token_pressed(self) -> None:
+        self.hf_token_requested.emit(self.hf_token_value())

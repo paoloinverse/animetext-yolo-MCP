@@ -390,7 +390,7 @@ def validate_config_dict(
     host = get("mcp", "host", m.host)
     if not isinstance(host, str) or not host:
         errors.append(_issue("mcp.host", "expected non-empty string"))
-    _check_int(errors, "mcp.port", get("mcp", "port", m.port), 1, 65535)
+    _check_int(errors, "mcp.port", get("mcp", "port", m.port), 0, 65535)   # 0: any free port
     _check_opt_str(errors, "mcp.auth_token", get("mcp", "auth_token", m.auth_token))
     _check_int(errors, "mcp.log_capacity", get("mcp", "log_capacity", m.log_capacity),
                LOG_CAPACITY_MIN, LOG_CAPACITY_MAX)

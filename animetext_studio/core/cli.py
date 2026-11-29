@@ -31,8 +31,12 @@ def _port_arg(text: str) -> int:
         value = int(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"expected an integer port, got {text!r}")
-    if not 1 <= value <= 65535:
-        raise argparse.ArgumentTypeError(f"port must be in [1, 65535], got {value}")
+    # 0 is a port the documentation offers — "let the OS pick one" — and the server honours it,
+    # so the validator has to accept it too. It used to reject it, which made the documented
+    # escape from a taken port a usage error (P10).
+    if not 0 <= value <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be in [0, 65535] (0 asks for any free port), got {value}")
     return value
 
 

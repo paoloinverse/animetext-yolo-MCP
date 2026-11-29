@@ -787,6 +787,44 @@ class TestReocrBlocks:
         assert again.timing_ms.detect == 0                     # nothing was detected
         assert PipelineResult.from_dict(again.to_dict()).stage == "reocr"
 
+    def test_the_re_read_is_fed_the_crop_the_text_came_from(self, info):
+        """P10.1 — padding is applied once. `run()` stores the *effective* box (padded and
+        clamped, D38); padding it a second time made every re-read since P9.3 ask the model
+        about a strip `2 × crop_padding_px` wider than the page ever showed it.
+
+        The bench self-test found it by comparing a pinned snapshot with itself: two identical
+        engines, changed blocks. The crops are what is compared here, because they are the
+        whole of what OCR is given.
+        """
+        config = AppConfig.default()
+        config.ocr.crop_padding_px = 6
+        seen: list[list[tuple[int, int, int]]] = []
+
+        class CropSpy(StubOcr):
+            def ocr_crops(self, images, **kwargs):
+                seen.append([(im.width, im.height, hash(im.tobytes())) for im in images])
+                return super().ocr_crops(images, **kwargs)
+
+        pipeline = make(list(self.BOXES), CropSpy(texts=["a", "b", "c"]), config)
+        first = pipeline.run(image(), info=info)
+        pipeline.reocr_blocks(image(), first, [b.id for b in first.blocks], info=info)
+        assert len(seen) == 2
+        assert seen[0] == seen[1], "a re-read must be given the crops the page was read from"
+
+    def test_a_re_read_at_unchanged_settings_reproduces_the_text_exactly(self, info):
+        """The same proof through the deterministic fakes, where the *text* is a function of
+        the crop's pixels: unchanged settings ⇒ unchanged text, on every block."""
+        from animetext_studio.engines.base import FakeDetectionEngine, FakeOcrEngine
+
+        config = AppConfig.default()
+        config.ocr.crop_padding_px = 4
+        pipeline = Pipeline(FakeDetectionEngine(), FakeOcrEngine(), config)
+        page = image()
+        first = pipeline.run(page, info=info)
+        assert all(b.text for b in first.blocks), "the fakes must hand back something to compare"
+        again = pipeline.reocr_blocks(page, first, [b.id for b in first.blocks], info=info)
+        assert [b.text for b in again.blocks] == [b.text for b in first.blocks]
+
     def test_the_settings_in_force_are_the_ones_that_read_the_block(self, info):
         """The point of the door: the same box, read again under a different budget."""
         config = AppConfig.default()

@@ -50,7 +50,7 @@ class TestConfigSchema:
         ("ocr", "batch_size", 0),
         ("pipeline", "reading_order", "sideways"),
         ("gui", "zoom_percent", 5),
-        ("mcp", "port", 0),
+        ("mcp", "port", -1),                     # 0 is valid: "any free port"
         ("mcp", "transport", "grpc"),
     ])
     def test_native_and_schema_agree_invalid(self, config_validator, section, key, bad):
@@ -98,6 +98,7 @@ VALID_CASES: list[tuple[str, Any]] = [
     ("ocr.batch_size", 16.0),            # integral float (JSON Schema allows it)
     ("ocr.max_patches", 256.0),
     ("mcp.port", 9000.0),
+    ("mcp.port", 0),                   # 0 = "any free port", which the server honours
     ("gui.zoom_percent", 150.0),
     ("pipeline.min_box_area_px", 32.0),
     ("detection.iou_threshold", 1),
@@ -119,7 +120,6 @@ INVALID_CASES: list[tuple[str, Any]] = [
     ("detection.iou_threshold", -0.0001),
     ("detection.allow_dynamic", 1),
     ("detection.model", ""),
-    ("mcp.port", 0),
     ("mcp.port", "8765"),
     ("mcp.host", ""),
     ("mcp.transport", "grpc"),

@@ -132,6 +132,30 @@ class TestReadmeDocumentsTheProduct:
     def test_the_version_is_stated(self, readme: str) -> None:
         assert __version__ in readme
 
+    #: The activation line each platform needs, spelled out because the venv is worthless to
+    #: someone who does not know the command exists.
+    VENV_ACTIVATIONS = {
+        "POSIX": "source .venv/bin/activate",
+        "Windows PowerShell": r".venv\Scripts\Activate.ps1",
+        "Windows cmd": r".venv\Scripts\activate.bat",
+    }
+
+    def test_the_venv_is_created_before_anything_is_installed(self, readme: str) -> None:
+        """P10: the install section is read by people who do not code for a living.
+
+        `pip install -e .` into a system Python is the one move that turns a broken install into
+        a broken machine, and the README used to suggest exactly that. So the document has to
+        create an environment first, say how to enter it on each platform, and say how to leave.
+        """
+        assert "python3 -m venv .venv" in readme, "the README never creates a virtual environment"
+        for who, line in self.VENV_ACTIVATIONS.items():
+            assert line in readme, f"no activation line for {who}"
+        assert "python -m pip install --upgrade pip" in readme
+        assert "deactivate" in readme, "the README never says how to leave the environment"
+        install = readme.index('pip install -e ".[')
+        venv = readme.index("python3 -m venv .venv")
+        assert venv < install, "the README installs before it isolates"
+
 
 # ---------------------------------------------------------------------------
 # package-data: the wheel has to contain what the runtime reads (D26)

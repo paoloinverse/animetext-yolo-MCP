@@ -42,9 +42,9 @@ means the claim is a number someone actually took.
 
 ## The checklist
 
-132 requirements, each with the evidence that proves it. A row cites a test node id, a command, or a check in `tests/test_p8_qa.py`; `TestTheTableItself::test_evidence_points_at_tests_that_exist` fails the suite if one of those stops existing.
+138 requirements, each with the evidence that proves it. A row cites a test node id, a command, or a check in `tests/test_p8_qa.py`; `TestTheTableItself::test_evidence_points_at_tests_that_exist` fails the suite if one of those stops existing.
 
-Suite at sign-off (2026-11-26): **1260 offline tests** (+40 `-m models`), 21 MCP tools, 6 resources, 14 error codes, 91 matrix faults. `test_the_suite_has_not_shrunk_since_sign_off` treats those as floors.
+Suite at sign-off (2026-11-26): **1369 offline tests** (+40 `-m models`), 21 MCP tools, 6 resources, 14 error codes, 91 matrix faults. `test_the_suite_has_not_shrunk_since_sign_off` treats those as floors.
 
 | Group | Requirements |
 |---|---|
@@ -66,8 +66,9 @@ Suite at sign-off (2026-11-26): **1260 offline tests** (+40 `-m models`), 21 MCP
 | [RISK](#risk) — Risks and mitigations (§7) | 8 |
 | [P8](#p8) — What Part 8 added | 10 |
 | [P9](#p9) — What Part 9 added (the five approved enhancements, D80–D94) | 16 |
+| [P10](#p10) — What P10 added (a live evaluation of the shipped app, D101–D105) | 6 |
 | [PUB](#pub) — The publication boundary (D95, amending D26) | 1 |
-| **Total** | **132** |
+| **Total** | **138** |
 
 ### GOAL — The product the goal paragraph asked for
 
@@ -290,6 +291,17 @@ Suite at sign-off (2026-11-26): **1260 offline tests** (+40 `-m models`), 21 MCP
 | `P9-15` | The catalog generator writes where it is told, and nowhere else (D94) | P9.6 finding | ✅ | `test_mcp_server.py` `test_write_catalog_writes_where_it_is_told_and_nowhere_else`<br>`test_cli.py` `TestDumpMcpTools`<br>`test_mcp_server.py` `test_catalog_is_the_file_that_ships_in_the_wheel` |
 | `P9-16` | The trail moved with the code: catalog, matrix, checklist, README, floors | P9.6 | ✅ | `python3 scripts/gen_error_matrix.py --check`<br>`python3 scripts/gen_qa_report.py --check`<br>`test_p8_packaging.py` <br>`test_mcp_server.py` `test_catalog_is_the_file_that_ships_in_the_wheel` |
 
+### P10 — What P10 added (a live evaluation of the shipped app, D101–D105)
+
+| ID | Requirement | Source | Status | Evidence |
+|---|---|---|---|---|
+| `P10-1` | A re-read is fed the crop the text came from: padding is applied once (D101) | P10 evaluation, the re-OCR self-test | ✅ | `test_pipeline.py` `TestReocrBlocks::test_the_re_read_is_fed_the_crop_the_text_came_from`<br>`test_pipeline.py` `TestReocrBlocks::test_a_re_read_at_unchanged_settings_reproduces_the_text_exactly` |
+| `P10-2` | The MCP endpoint is a line of its own: never clipped, selectable, copyable (D102) | P10 evaluation, 'truncated due to insufficient width' | ✅ | `test_p10_interface.py` `TestEndpointLine::test_the_endpoint_line_is_never_clipped`<br>`test_p10_interface.py` `TestEndpointLine::test_copy_puts_the_endpoint_on_the_clipboard` |
+| `P10-3` | Bind address and port are fields in the panel, and Rebind moves the running server — or leaves it exactly where it was (D102) | P10 evaluation | ✅ | `test_p10_interface.py` `TestBindFields`<br>`test_p10_interface.py` `TestRebindALiveServer` |
+| `P10-4` | The Hugging Face token has a field; it stays out of the config and the log (D103) | P10 evaluation, 'CLI only confuses the typical users' | ✅ | `test_p10_interface.py` `TestHfTokenField::test_setting_it_reaches_the_engine_not_the_config`<br>`test_p10_interface.py` `TestHfTokenField::test_the_field_never_shows_the_value` |
+| `P10-5` | A dataset browser: click to display, select to process, one job at a time — and the MCP always wins the slot (D104, D105) | P10 evaluation | ✅ | `test_p10_interface.py` `TestDatasetBrowser::test_clicking_a_filename_displays_it`<br>`test_p10_interface.py` `TestDatasetBrowser::test_the_selected_pages_are_processed_one_at_a_time`<br>`test_p10_interface.py` `TestDatasetBrowser::test_an_mcp_run_is_refused_while_a_page_is_reading` |
+| `P10-6` | The README walks someone who does not code through a virtual environment | P10 evaluation | ✅ | `test_p8_packaging.py` `TestReadmeDocumentsTheProduct` |
+
 ### PUB — The publication boundary (D95, amending D26)
 
 | ID | Requirement | Source | Status | Evidence |
@@ -303,7 +315,6 @@ Not requirements and not defects. Each one is a decision that was argued, and th
 | Item | Why it stays open |
 |---|---|
 | File the two `dghs-imgutils` issues (import-time pip install; `ast.Str` on 3.14) | drafted and pinned in docs/UPSTREAM.md (D92). Filing needs an account on someone else's repository, and only a classic token can write to one — a fine-grained token, which is what this project was offered, cannot (GitHub's own limitation). Pre-flight on 2026-11-26 also found that Issue 2 is already fixed upstream in unmerged PR #178, so the artefact there is a release request, not a bug report. `TestTheUpstreamDrafts` goes red if the quoted source moves underneath them |
-| `Pipeline.reocr_blocks` reads a slightly different crop than the run it is re-reading (found by the bench self-test, 2026-11-27) | `run()` stores the padding-adjusted bbox and then reocr pads it a second time, so the crop fed to the model is `2 * crop_padding_px` larger than the one the text came from — measured at 4 px on the default padding, and enough to change the text of 3 blocks in a 14-block page with no setting changed. The docstring promises the opposite. The fix is one line (`padding=0` in the reocr crop) plus a test that a re-read at unchanged settings reproduces the text exactly; it is held because the operator is mid-review of the current behaviour and a behaviour change should not arrive inside an evaluation. `scripts/bench_models.py` sidesteps it by running both sides through `Pipeline.run()` |
 | Block colours that differ between two runs of the same page | identity, not correctness: the chips and the table key on `id`, which is stable (D32). A re-read (`reocr_blocks`) keeps the colours on purpose, which is as far as this goes |
 | Language policy, sub-crop splitting, nested-box de-duplication | decided out of scope (D58, D60): the caller owns policy, the app reports — do not re-propose these as bugs |
 | Warm-up reports, the device sweep and `--doctor` stay out of the MCP surface | decided, not deferred (D83, D88): a client that wants to know how warm the machine is can read `engines[]`; a client that wants to benchmark someone else's GPU should not be paying for it over a tool call |

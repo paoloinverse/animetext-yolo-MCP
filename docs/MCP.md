@@ -236,7 +236,12 @@ order, overlay, even `mcp.log_capacity` take effect on the call that changes the
 built, so they come back in `restart_required`: the value is stored (an export is faithful and
 the next start uses it), but the socket you are talking to has not moved. There is no endpoint
 change over MCP by design — a client that could move the port it is connected to could orphan
-itself mid-session.
+itself mid-session. The door that does move it is on the screen: the panel's **MCP server** group
+shows the bind address and port and its **Rebind** button restarts the listener on the spot
+(P10.2, for a second machine on a direct link). A human pressed that button and expects the
+connection to drop; a tool call never gets to make that surprise happen. The window's endpoint
+line — the address to paste into a harness, with a Copy button — always reports the socket that
+is answering, never the one a field is about to ask for.
 
 ## 3. The resources
 

@@ -502,6 +502,21 @@ class DetectionEngine(BaseDetectionEngine):
         """The on-premises bundle this engine resolves weights from (D26)."""
         return self._store
 
+    def set_hf_token(self, token: Optional[str]) -> bool:
+        """Take a token typed into the panel, and drop the variant list it could not fetch.
+
+        The listing is the first thing a token changes: without one the gated repo answers 401 and
+        the engine falls back to the compiled presets (`models: presets`). Keeping that stale list
+        after the user has just supplied the thing that was missing would be the worse kindness,
+        so the cache is cleared and the next listing — a user action, never a startup one (D27) —
+        goes out with the token on it.
+        """
+        kept = super().set_hf_token(token)
+        with self._lock:
+            self._names = None
+            self._names_offline = False
+        return kept
+
     #: ONNX Runtime provider name -> short device label used by the GUI/MCP status.
     PROVIDER_DEVICES: dict[str, str] = {
         "CPUExecutionProvider": "cpu",

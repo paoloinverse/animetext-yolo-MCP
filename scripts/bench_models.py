@@ -1290,16 +1290,15 @@ def run_one(args: argparse.Namespace, profile: dict[str, Any], panel: list[dict]
     """Read every page of the panel twice, once per snapshot, and diff the two documents.
 
     **Both sides go through the same door**: a full `Pipeline.run()` each, on one shared
-    detection engine. An earlier revision of this harness read the pinned side from the
-    profile and the candidate side with `Pipeline.reocr_blocks`, on the theory that re-reading
-    the pinned boxes is cheaper; it was cheaper, and it was wrong. `reocr_blocks` re-crops from
-    the stored bbox, which the pipeline has already padding-adjusted, so its crops come out
-    `2 * crop_padding_px` larger than the crops the original run fed to the model — and on the
-    first self-test (a snapshot compared against itself, which must be all-SAME by
-    construction) that produced three changed blocks on a 14-block page. A harness whose
-    baseline is a different code path from its candidate measures the harness. So the boxes
-    here are detected twice, on the same session, and any structural difference that shows up
-    in the columns is one the app really produced.
+    detection engine. An earlier revision read the pinned side from the profile and the
+    candidate side with `Pipeline.reocr_blocks`, on the theory that re-reading the pinned boxes
+    is cheaper; it was cheaper, and it was wrong. A re-read keeps the boxes it was given, so a
+    candidate that draws different boxes — the thing a comparison exists to find — is invisible
+    to it. That revision also found a second defect on the way: `run()` stores the
+    padding-adjusted bbox (D38) and `reocr_blocks` padded it a second time, so a self-test
+    (a snapshot compared against itself, all-SAME by construction) reported three changed
+    blocks on a 14-block page. That one is fixed (P10.1, `padding=0` in the re-read crop,
+    `tests/test_pipeline.py::TestReocrBlocks`); the reason to detect twice stands on its own.
     """
     from animetext_studio.core.pipeline import Pipeline, load_image
 

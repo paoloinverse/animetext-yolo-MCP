@@ -1718,5 +1718,62 @@ process at 600 s of CPU and a single file at 100 MB. The first kills a worker po
 whose weights differ from the bundle can be staged here at all — which is what the hash-verified
 hard-link reuse (D98) is for, and why `run --against latest` was still exercisable end to end.
 
-**Next up:** the `reocr_blocks` padding fix, on a word from the operator; the two upstream issues
+**Next up (as written before P10):** the `reocr_blocks` padding fix, on a word from the operator; the two upstream issues
 (D92), still drafted and unfilable from here; and the Python 3.14 examination, still on hold.
+
+---
+
+## P10 — a live evaluation of the shipped app (2026-11-28)
+
+The operator ran the published repository on their own machine and reported what the running
+program did, not what the plan said. Four GUI findings, one real defect, and one documentation
+gap; all six are in, and the suite went from 1326 to 1371 offline tests while covering them.
+
+**D101 — a re-read is fed the crop the text came from; padding is applied once.** `run()` stores
+the *effective* box (padded and clamped, D38), and `reocr_blocks()` padded that stored box a
+second time, so every re-read since P9.3 asked the model about a strip `2 × crop_padding_px`
+wider than the page ever showed it. The bench self-test found it — two identical engines,
+"changed" blocks — and it was filed as an open item rather than fixed mid-review. The review is
+over; `padding=0` in the re-read crop is the whole change, held by two tests: the crops compared
+byte for byte, and the deterministic fakes' text reproduced exactly at unchanged settings.
+
+**D102 — the MCP endpoint gets a row of its own, selectable and copyable.** Five badges in one
+`QHBoxLayout` inside a 380 px column: the address line was measured at 215 px of text in 102 px
+of label. The short badges survive being squeezed; a URL does not. It now sits on its own row,
+wraps instead of clipping, is selectable, and has a Copy button that always copies the address
+the server is *answering on* — not the one a field is about to ask for.
+
+**D103 — the bind address and port are fields, and Rebind moves the running server.** A direct
+link between two machines is the case where binding to an interface address is both useful and
+not a security problem, and the only way to do it was to know the CLI flag before starting. The
+panel now offers the machine's own addresses (read from the routing table, no packet sent),
+validates the value before handing it to uvicorn, and rebinds on the spot: stop, bind the new
+one, and if that fails put the old one back and say so. The harness has to reconnect; everything
+else — engines, page, result, activity log — is untouched. `set_config`/`import_config` still
+report `restart_required`, because a remote client must not be able to move the socket.
+
+**D104 — the Hugging Face token has a field, and it stays out of the config.** The token was a
+CLI flag or an environment variable, which is invisible to the person the GUI is for. The field
+is write-only (masked, with an eye for the rare "did I paste it"), the engine reports where the
+token it has came from and how long it is, and nothing about the value reaches the config
+document, an export, the activity log or the status line — the status line gives a count of
+engines. Emptying it returns to `$HF_TOKEN` / the token file.
+
+**D105 — the dataset dock queues on the GUI side; the MCP keeps its `BUSY`.** A folder of pages
+needed a browser: click a name to see it, select one or several to have them read, one at a time
+through the same `JobManager`, each ticked when it lands. The operator's other half of the ask —
+"queue MCP requests while the GUI is busy, if that is possible" — is *not* possible without
+breaking the MCP: `BUSY` is a documented contract (D43) that harnesses branch on, and a queued
+tool call is a different protocol with a different failure mode. So, as agreed, the MCP wins:
+remote calls are refused exactly as they always were, and the queueing lives on the GUI side,
+where the GUI can also yield — a queued page waits for the slot instead of taking it.
+
+**The README learned the virtual environment.** `pip install -e .` into a system Python was the
+one instruction a non-specialist could follow and regret. `python3 -m venv .venv`, the activation
+line for each of bash/zsh, PowerShell and cmd, the environment's own `pip install --upgrade pip`,
+and `deactivate` — in that order, before the first install, and now pinned by a test that checks
+the order rather than the intention.
+
+**Python 3.14 stays on hold**, by the operator's instruction: the fork-and-fix of
+`dghs-imgutils` for numpy 2 / 3.14 is planned outside this repository, so nothing here blocks on
+it and nothing here pretends it is solved.
