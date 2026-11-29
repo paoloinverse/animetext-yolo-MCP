@@ -43,7 +43,10 @@ from typing import Any, Optional
 from PIL import Image
 
 from ..core.config import KNOWN_MODELS
-from ..core.model_store import ModelStore, discover_hf_token
+from ..core.model_store import (
+    GITHUB_TOKEN_URL, HF_TOKEN_HELP, HF_TOKEN_URL, ModelStore, describe_hf_token,
+    discover_hf_token,
+)
 from ..core.types import BBox, Detection, DETECTION_REPO, ErrorCode, StudioError
 from dataclasses import replace
 
@@ -330,6 +333,7 @@ def _bundled_yolo_class() -> type:
         def _open_model(self, model_name: str):
             path = self.local_file(model_name, "model.onnx")
             if path is None:
+                _ask_before_download(self, model_name, "model.onnx")
                 return super()._open_model(model_name)          # noqa: super-with-arguments
             try:      # lazy: only opening bundled weights needs onnxruntime plumbing
                 from imgutils.utils import open_onnx_model
@@ -358,6 +362,7 @@ def _bundled_yolo_class() -> type:
         def _get_model_type(self, model_name: str):
             path = self.local_file(model_name, "model_type.json")
             if path is None:
+                _ask_before_download(self, model_name, "model_type.json")
                 return super()._get_model_type(model_name)       # noqa: super-with-arguments
             cache = self.__dict__.setdefault("_model_types", {})
             with getattr(self, "_model_meta_lock", _FALLBACK_LOCK):
@@ -371,6 +376,7 @@ def _bundled_yolo_class() -> type:
         def _get_default_thresholds(self, model_name: str):
             path = self.local_file(model_name, "threshold.json")
             if path is None:
+                _ask_before_download(self, model_name, "threshold.json")
                 return super()._get_default_thresholds(model_name)  # noqa: super-with-arguments
             cache = self.__dict__.setdefault("_model_thresholds", {})
             with getattr(self, "_model_meta_lock", _FALLBACK_LOCK):
@@ -404,6 +410,120 @@ def _hf_download(repo_id: str, filename: str, token: Optional[str] = None, tqdm_
 
 
 # ---------------------------------------------------------------------------
+# What the right credential is — said out loud, in every refusal (decision D106)
+# ---------------------------------------------------------------------------
+
+def _auth_steps(context: str) -> list:
+    """The three things to do about a refusal, in order, naming the token by its shape.
+
+    "Authentication failed" is not an actionable sentence to someone who has just pasted a
+    token they were sure was right. The shape (``hf_``) and the site it comes from are the two
+    facts that turn "it does not work" into "I was on github.com, I need to be on huggingface.co".
+    """
+    return [
+        f"1. Log in and accept the access terms at {GATED_REPO_URL}",
+        f"2. Create a Read token at {HF_TOKEN_URL} — a Hugging Face token, which starts with "
+        "\"hf_\". A GitHub token (\"github_pat_…\", \"ghp_…\", from "
+        f"{GITHUB_TOKEN_URL}) is another site's credential and is always refused here",
+        "3. Provide it: the panel's \"HF token\" field, $HF_TOKEN, a token file, or --hf-token",
+        f"(refused at: {context})",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# One request, before the library makes eight (decision D107)
+#
+# A file that is not in the bundle is resolved by imgutils' own HTTP client, with its own
+# retries, outside our try/except. So a refusal arrives as a burst of HEAD requests over most
+# of a minute and no message at all — which is exactly what the operator watched on 2026-11-29
+# while huggingface.co refused a GitHub token eight times. One HEAD, asked by us, answers the
+# same question in one round trip and can be turned into a sentence.
+# ---------------------------------------------------------------------------
+
+#: One HEAD, no retries. Long enough for a slow link, short enough not to be the thing that
+#: made the GUI feel stuck.
+PREFLIGHT_TIMEOUT_SECONDS = 10.0
+
+#: (repo_id, token fingerprint) -> ("ok",) | ("refuse", message, reason). The key holds a hash
+#: of the token, never the token; the verdict is in memory and dies with the process.
+_preflight: dict = {}
+_preflight_lock = threading.Lock()
+
+
+def _token_fingerprint(token: Optional[str]) -> str:
+    import hashlib                                  # lazy, as everywhere in this module
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _ask_before_download(backend, model_name: str, filename: str) -> None:
+    """Pre-flight on the imgutils path, which is the one nobody is watching.
+
+    Offline never asks, and a file the bundle can answer for never needed asking. The token
+    tested is the one the backend will actually send — which is why a token typed after the
+    backend was built has to reach it (D108), or the pre-flight would test a token that is not
+    in use and bless a download that then fails.
+    """
+    store = getattr(backend, "bundled", None)
+    if store is not None and getattr(store, "offline", False):
+        return
+    repo = getattr(backend, "repo_id", None) or DETECTION_REPO
+    _preflight_hub(repo, f"{model_name}/{filename}", getattr(backend, "_hf_token", None))
+
+
+def _preflight_hub(repo_id: str, filename: str, token: Optional[str]) -> None:
+    """Ask the Hub once whether *token* may read *filename*. Raise on a refusal, else return.
+
+    Deliberately timid about everything that is not an auth refusal: a timeout, a proxy, a 500,
+    a 404 or an absent ``huggingface_hub`` all return quietly and leave the real download to try
+    — the pre-flight must never itself be the reason something failed. Only 401 and 403, the
+    answers that will not change if asked again, are cached and raised.
+    """
+    key = (str(repo_id), _token_fingerprint(token))
+    with _preflight_lock:
+        verdict = _preflight.get(key)
+    if verdict is not None:
+        if verdict[0] == "ok":
+            return
+        raise StudioError(ErrorCode.HF_AUTH_REQUIRED, verdict[1],
+                          {"steps": _auth_steps(f"{repo_id}/{filename}"), "reason": verdict[2]})
+
+    message = reason = ""
+    allowed = True
+    try:
+        from huggingface_hub import get_session, hf_hub_url
+        from huggingface_hub.utils import build_hf_headers
+    except ImportError:                              # no hub client: nothing to ask
+        return
+    try:
+        response = get_session().head(
+            hf_hub_url(repo_id=repo_id, filename=filename, repo_type="model"),
+            headers=build_hf_headers(token=token), follow_redirects=True,
+            timeout=PREFLIGHT_TIMEOUT_SECONDS)
+        status = int(response.status_code)
+    except Exception as exc:                         # network, proxy, timeout: not our call
+        return
+
+    if status in (401, 403):
+        allowed = False
+        shape = describe_hf_token(token)
+        # Three different sentences for three different situations, because "authentication
+        # failed" covers all three and helps with none. Saying "this token was refused" when no
+        # token was sent is the kind of detail that costs someone another hour.
+        head = (f"No token was in use, so {repo_id} answered HTTP {status} for the file. "
+                if not token else
+                f"Hugging Face refused this token for {repo_id} (HTTP {status}). ")
+        named = shape["message"] + " " if shape["kind"] in ("github", "unknown") else ""
+        message = (head + "The repo is gated: its file list is public, its weights are not. "
+                   + named + HF_TOKEN_HELP.format(gated_repo_url=GATED_REPO_URL))
+        reason = f"HEAD {status}"
+    with _preflight_lock:
+        _preflight[key] = ("ok",) if allowed else ("refuse", message, reason)
+    if not allowed:
+        raise StudioError(ErrorCode.HF_AUTH_REQUIRED, message,
+                          {"steps": _auth_steps(f"{repo_id}/{filename}"), "reason": reason})
+
+
+# ---------------------------------------------------------------------------
 # Error classification (by type name / HTTP status: no hard hub dependency)
 # ---------------------------------------------------------------------------
 
@@ -422,13 +542,11 @@ def _classify(exc: Exception, context: str) -> StudioError:
     if name in _AUTH_NAMES or status in (401, 403):
         return StudioError(
             ErrorCode.HF_AUTH_REQUIRED,
-            f"Hugging Face denied access to {context}. The detection model repo is gated.",
+            f"Hugging Face denied access to {context}. The detection model repo is gated — its "
+            "file list is public, its weights are not. "
+            + HF_TOKEN_HELP.format(gated_repo_url=GATED_REPO_URL),
             {
-                "steps": [
-                    f"1. Log in and accept the access terms at {GATED_REPO_URL}",
-                    "2. Create a Read token at https://huggingface.co/settings/tokens",
-                    "3. Provide it via the HF_TOKEN environment variable or --hf-token",
-                ],
+                "steps": _auth_steps(context),
                 "reason": str(exc),
             },
         )
@@ -515,6 +633,15 @@ class DetectionEngine(BaseDetectionEngine):
         with self._lock:
             self._names = None
             self._names_offline = False
+            # D108: the backend keeps its own copy of the token, and the panel's listing has
+            # usually built it before anyone typed anything. Updating only our field would leave
+            # a correct token in the engine and an empty one in the object that reads the Hub —
+            # a token that is set, reported as set, and not used.
+            if self._yolo is not None:
+                try:
+                    self._yolo._hf_token = self._token()
+                except Exception:                            # a stand-in backend without the field
+                    pass
         return kept
 
     #: ONNX Runtime provider name -> short device label used by the GUI/MCP status.
@@ -564,7 +691,10 @@ class DetectionEngine(BaseDetectionEngine):
         with self._lock:
             if self._yolo is None:
                 cls = _bundled_yolo_class()
-                self._yolo = cls(self._repo_id, hf_token=self._hf_token)
+                # The discovered token, not just the typed-in one: $HF_TOKEN and a token file are
+                # as much the user's credential as a value in the panel, and handing imgutils None
+                # while our own downloader used the discovered one made the two paths disagree.
+                self._yolo = cls(self._repo_id, hf_token=self._token())
                 self._yolo._init_bundled(self._store, listing_timeout=self._listing_timeout)
             return self._yolo
 

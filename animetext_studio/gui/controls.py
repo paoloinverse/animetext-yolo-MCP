@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..core.bind import BIND_SUGGESTIONS, is_bind_host
 from ..core.config import AppConfig, MODEL_PRESETS
+from ..core.model_store import HF_TOKEN_URL, describe_hf_token
 from ..core.pipeline import order_detections  # noqa: F401  (documents the modes live here)
 
 #: kept in sync with `config.GuiConfig.zoom_percent` bounds (validated there too)
@@ -561,10 +562,12 @@ class ControlPanel(QWidget):
         self.hf_token_edit.setClearButtonEnabled(True)
         self.hf_token_edit.setPlaceholderText("hf_…")
         self.hf_token_edit.setToolTip(
-            "A Hugging Face token, for the gated detection repo when the weights are not on "
-            "disk. It lives in memory for this run only: never written to a config file, never "
-            "in an export, never in a log. The OCR model and the bundled weights are public and "
-            "need nothing here.")
+            "A HUGGING FACE token, for the gated detection repo when the weights are not on "
+            "disk — a string starting with \"hf_\", from " + HF_TOKEN_URL + ". Not a GitHub "
+            "token (github_pat_…/ghp_…): Hugging Face refuses those, always.\n\n"
+            "It lives in memory for this run only: never written to a config file, never in an "
+            "export, never in a log. The OCR model and the bundled weights are public and need "
+            "nothing here.")
         self.hf_token_edit.textChanged.connect(self._token_state_changed)
         self.hf_token_show_check = QCheckBox("Show", box)
         self.hf_token_show_check.setToolTip("Reveal what you typed, to check it")
@@ -585,7 +588,21 @@ class ControlPanel(QWidget):
         self.hf_token_status.setObjectName("hint")
         self.hf_token_status.setWordWrap(True)
         form.addRow("", self.hf_token_status)
+
+        #: Separate from the line above on purpose: that one reports what the engines hold, this
+        #: one reports what was just typed into the field. They are two different questions, and
+        #: the second one has a wrong answer worth catching before the button is pressed — the
+        #: wrong token arrives as a minute of silent 401s, not as a message (D106).
+        self.hf_token_hint = QLabel("", box)
+        self.hf_token_hint.setObjectName("hint")
+        self.hf_token_hint.setWordWrap(True)
+        self.hf_token_hint.setVisible(False)
+        form.addRow("", self.hf_token_hint)
         return box
+
+    def token_shape_warning(self) -> str:
+        """What is wrong with what is in the field right now, or '' if nothing is."""
+        return describe_hf_token(self.hf_token_value())["message"]
 
     def hf_token_value(self) -> str:
         return self.hf_token_edit.text().strip()
@@ -602,6 +619,10 @@ class ControlPanel(QWidget):
     def _token_state_changed(self, _text: str) -> None:
         if not self._programmatic:
             self.hf_token_button.setEnabled(True)
+        shape = describe_hf_token(_text.strip())
+        shown = f"[!] {shape['message']}" if shape["message"] else ""
+        self.hf_token_hint.setText(shown)
+        self.hf_token_hint.setVisible(bool(shown))
 
     def _token_pressed(self) -> None:
         self.hf_token_requested.emit(self.hf_token_value())

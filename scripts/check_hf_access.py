@@ -63,6 +63,23 @@ def resolve_token(cli_token: Optional[str]) -> tuple[Optional[str], str]:
     return None, "none"
 
 
+def _describe_token(token: Optional[str]) -> Optional[dict]:
+    """The app's own token-shape rule — one definition, in `core/model_store.py`.
+
+    Returns None when the package is not importable (this script is meant to survive being copied
+    next to a broken install), in which case the check is skipped rather than guessed at: a second
+    copy of the rule here is a rule that quietly disagrees with the app.
+    """
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from animetext_studio.core.model_store import describe_hf_token
+    except ImportError:
+        return None
+    return describe_hf_token(token)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -89,6 +106,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     token, source = resolve_token(args.token)
     report["token"] = {"source": source, "fingerprint": mask(token)}
 
+    # 0. is this the right kind of credential at all? -------------------------
+    # Asked first because the answer is free and the alternative is not: a GitHub token goes out
+    # to the network and comes back as a bare 401, which reads as "wrong scope" or "terms not
+    # accepted". It is neither, and it never will be — it is another website's token.
+    shape = _describe_token(token)
+    if shape is not None:
+        report["token"]["shape"] = shape["kind"]
+        if not shape["usable"]:
+            check("token_kind", False, shape["message"], fatal=6)
+            print(json.dumps(report, indent=2) if args.json else _prose(report))
+            return 6
+        check("token_kind", True,
+              shape["message"] or ("looks like a Hugging Face token" if token else
+                                   "no token resolved: a `huggingface-cli login` credential, if "
+                                   "this machine has one, will be used"))
+
     # 1. dependencies -------------------------------------------------------
     try:
         from huggingface_hub import HfApi, hf_hub_download
@@ -98,6 +131,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except ImportError as exc:
         check("dependencies", False, str(exc),
               "pip install 'huggingface_hub>=0.26'", fatal=8)
+        report["ok"] = False
         print(json.dumps(report, indent=2) if args.json else _prose(report))
         return report.get("fatal", 8)
 
@@ -221,7 +255,11 @@ def _prose(report: dict[str, Any]) -> str:
         for b in d["top"]:
             lines.append(f"    {b['bbox']}  score={b['score']}")
     lines.append("")
-    lines.append("RESULT: ready" if report["ok"] else
+    # `ok` is decided at the end of a full run, and an early exit has no right to crash for not
+    # having reached it — that is how a missing dependency used to turn into a KeyError instead of
+    # the sentence this script exists to print. A fatal failure is a not-ready report.
+    ready = bool(report.get("ok", not report.get("fatal")))
+    lines.append("RESULT: ready" if ready else
                  "RESULT: not ready — fix the FAIL items above (see steps).")
     return "\n".join(lines)
 

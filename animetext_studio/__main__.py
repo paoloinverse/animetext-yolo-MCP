@@ -16,7 +16,7 @@ from typing import Optional, Sequence
 from . import APP_NAME, __version__
 from .core.cli import parse_args
 from .core.config import AppConfig, resolve_config, save_config_file, validate_config_file
-from .core.model_store import ModelStore
+from .core.model_store import ModelStore, describe_hf_token
 from .core.types import ErrorCode, StudioError
 
 
@@ -267,6 +267,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if empty is not None:
         _print_error(empty)
         return empty.exit_code
+
+    # A token from the wrong website is not a token that might work on a second try (D106). Say
+    # it here, before a window opens or a download starts: the alternative is a minute spent
+    # watching huggingface.co refuse the same string eight times, in a log that never says what
+    # it was waiting for. Anything merely unfamiliar is a warning, not a refusal — legacy HF
+    # tokens have no prefix, and a guess of ours is not worth blocking a run over.
+    shape = describe_hf_token(getattr(args, "hf_token", None))
+    if not shape["usable"]:
+        err = StudioError(ErrorCode.INVALID_ARGUMENT, shape["message"],
+                          {"flag": "--hf-token", "kind": shape["kind"]})
+        _print_error(err)
+        return err.exit_code
+    if shape["message"]:
+        print(f"warning: {shape['message']}", file=sys.stderr)
 
     if args.dump_default_config:
         print(AppConfig.default().to_json())

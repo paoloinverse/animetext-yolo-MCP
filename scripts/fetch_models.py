@@ -28,9 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # run from a c
 
 from animetext_studio.core.config import KNOWN_MODELS, MODEL_PRESETS   # noqa: E402
 from animetext_studio.core.model_store import (                        # noqa: E402
-    DETECTION_DIRNAME, MANIFEST_NAME, OCR_DIRNAME, ModelStore, discover_hf_token,
-    manifest_entry_path, resolve_manifest_files, resolve_models_dir, sha256_file,
-    verify_safetensors,
+    DETECTION_DIRNAME, MANIFEST_NAME, OCR_DIRNAME, ModelStore, describe_hf_token,
+    discover_hf_token, manifest_entry_path, resolve_manifest_files, resolve_models_dir,
+    sha256_file, verify_safetensors,
 )
 from animetext_studio.core.types import DETECTION_REPO, OCR_REPO       # noqa: E402
 
@@ -64,8 +64,19 @@ def _token(args: argparse.Namespace) -> Optional[str]:
 
     The file lookup is the app-wide rule (`model_store.discover_hf_token`); the value is
     only ever passed to the Hub client and is never printed.
+
+    Whatever is about to be used is judged by its shape first (D106). This is the script a new
+    user runs first, and the failure it was guarding against looked like a download that would
+    not start: a GitHub token, taken from github.com/settings/personal-access-tokens, sent to a
+    gated repo on another site.
     """
-    return discover_hf_token(args.hf_token)
+    token = discover_hf_token(args.hf_token)
+    shape = describe_hf_token(token)
+    if not shape["usable"]:
+        raise SystemExit(f"error: {shape['message']}")
+    if shape["message"]:
+        print(f"warning: {shape['message']}", file=sys.stderr)
+    return token
 
 
 def _remote_files(repo_id: str, token: Optional[str]) -> dict[str, dict[str, Any]]:

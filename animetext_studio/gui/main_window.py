@@ -34,7 +34,7 @@ from ..core.config import (
 )
 from ..core.imaging import describe, image_from_bytes, load_image, pil_to_qimage
 from ..core.jobs import JobManager
-from ..core.model_store import ModelStore
+from ..core.model_store import ModelStore, describe_hf_token
 from ..core.pipeline import Pipeline
 from ..core.types import ErrorCode, ImageInfo, JobState, PipelineResult, StudioError
 from ..engines.base import engines_badge_text, model_catalog, models_badge_text
@@ -959,6 +959,16 @@ class MainWindow(QMainWindow):
         pretending the token took effect on a model that is already running.
         """
         token = str(token or "").strip()
+
+        # A credential from another website is not worth handing to an engine: the engine would
+        # hold it, report it as set, and be refused on every use — which is how a GitHub token
+        # arrives looking like a broken app. The panel shows the same sentence under the field the
+        # moment it is typed; this is the door, not the notice (D106).
+        shape = describe_hf_token(token)
+        if not shape["usable"]:
+            self._say(f"[!] {shape['message']}")
+            return False
+
         targets = [self._manager.detection, self._manager.ocr]
         applied, loaded = 0, 0
         for engine in targets:
@@ -978,7 +988,8 @@ class MainWindow(QMainWindow):
             return False
         if token:
             self.panel.set_hf_token_state(f"token in memory ({len(token)} characters)")
-            self._say(f"HF token set on {applied} engine(s) — used for the next download or load"
+            self._say((f"[!] {shape['message']} " if shape["message"] else "")
+                      + f"HF token set on {applied} engine(s) — used for the next download or load"
                       + (f"; {loaded} model(s) already in memory keep their session" if loaded
                          else ""))
         else:

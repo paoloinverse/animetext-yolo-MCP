@@ -108,6 +108,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("P8", "What Part 8 added"),
     ("P9", "What Part 9 added (the five approved enhancements, D80–D94)"),
     ("P10", "What P10 added (a live evaluation of the shipped app, D101–D105)"),
+    ("P11", "What P11 added (the credential round, D106–D108)"),
     ("PUB", "The publication boundary (D95, amending D26)"),
 )
 
@@ -582,6 +583,23 @@ req("P10", "5", "A dataset browser: click to display, select to process, one job
 req("P10", "6", "The README walks someone who does not code through a virtual environment",
     "P10 evaluation", "tests/test_p8_packaging.py::TestReadmeDocumentsTheProduct")
 
+# -- P11: the credential round (D106–D108) ------------------------------------
+# Also not a plan part: the operator pasted a GitHub token into `--hf-token` and watched
+# huggingface.co refuse it eight times without being told what a token was supposed to be.
+req("P11", "1", "A credential is named by what it is: a GitHub token is refused where it is "
+                "typed, and every refusal says what the right one is (D106)",
+    "P11 evaluation, 'the token does not work, either from cli and from GUI'",
+    "tests/test_p11_token.py::TestTokenShape",
+    "tests/test_p11_token.py::TestCliRefusesBeforeDispatch",
+    "tests/test_p11_token.py::TestPanel")
+req("P11", "2", "A Hub refusal is answered in one request, in words, on the path that used to "
+                "retry in silence (D107)", "P11 evaluation, eight 401s in 55 seconds",
+    "tests/test_p11_token.py::TestPreflight")
+req("P11", "3", "A token set after the backend exists reaches the backend, and the backend is "
+                "built with the discovered token (D108)", "P11 evaluation",
+    "tests/test_p11_token.py::TestTokenReachesTheLiveBackend",
+    "tests/test_detection.py::TestListModels::test_token_is_passed_to_the_underlying_class")
+
 # The publication boundary. Not in PLAN §3 — it arrived with the repository (2026-11-26), and
 # D26 had to be amended (D95) before it could be stated honestly.
 req("PUB", "1", "The repository publishes only what the project may publish: no weights, no "
@@ -999,8 +1017,13 @@ class TestQaChecks:
 
     def test_no_secret_travels_in_the_tree(self):
         """A token that lands in a doc, a log or an example is the one mistake you cannot undo."""
+        # `.unsloth_attachments` is the tool scratch a chat/IDE drops beside the checkout — pasted
+        # transcripts and terminal logs, which is what this scan is *for* rather than what it is
+        # about: its subject is what travels with the code. The rule at the end of this test is
+        # what keeps that skip honest.
         skip = {".venv", ".cache", ".unsloth-packages", "unsloth-tmp", ".npm", ".mcp-inspector",
-                "sample_scans", "uploads", "__pycache__", ".probe", "node_modules", ".git"}
+                "sample_scans", "uploads", "__pycache__", ".probe", "node_modules", ".git",
+                ".unsloth_attachments"}
         token_files = {"HF_token.txt", "GH_token.txt"}
         hits = []
         for path in ROOT.rglob("*"):
@@ -1018,6 +1041,11 @@ class TestQaChecks:
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         for name in sorted(token_files):
             assert name in gitignore, f"{name} must never be committable"
+        # Load-bearing, not a convenience: the scratch directories skipped above are skipped on
+        # the promise that they are never published. The first pasted transcript to land here
+        # carried live GitHub tokens, untracked and one `git add -A` away from the repository.
+        for scratch in (".unsloth_attachments/", "studio_exec_*.py"):
+            assert scratch in gitignore, f"{scratch} is skipped by this scan, so it must be ignored"
 
     def test_the_generated_documents_are_current(self):
         """Both generated docs are rebuilt from their source table and compared, in CI terms."""

@@ -201,13 +201,31 @@ site-packages: keep the weights on a shared volume and point every install at it
 
 ## Hugging Face token setup
 
+> ### A Hugging Face token — not a GitHub one
+>
+> The string this app wants starts with **`hf_`** and is made at
+> <https://huggingface.co/settings/tokens> (choose **Type: Read**). A token from
+> <https://github.com/settings/personal-access-tokens> — one starting `github_pat_…` or `ghp_…` —
+> is a **different website's credential**. Hugging Face has no idea what it is and will answer
+> `401 Unauthorized` to it forever.
+>
+> This mistake is easy to make and hard to read, which is why it is spelled out here. A gated repo
+> serves its *file list* to anyone and refuses only the *files*, so the log shows a string of
+> `200 OK` lines and then a `401`, and the app looks like it is half working. It is not: no
+> GitHub token, with any scope, on any account, will ever download a Hugging Face file.
+>
+> The app says so on the spot now: the panel warns while you type, `--hf-token` refuses the
+> command before it starts, and a refusal that does reach the network is answered in one request
+> with these same instructions instead of a minute of silent retries.
+
 **You do not need a token to run this project as shipped.** The detection weights are already
 on disk. You need one only to (re)download from `deepghs/AnimeText_yolo`, which is a **gated**
 repository.
 
 1. Open <https://huggingface.co/deepghs/AnimeText_yolo> while logged in and accept the terms
    (the OCR snapshot, `JustANormalTinkerer/hayai-ocr-v2.7-supernova`, is public — no step).
-2. Create a **read** token at <https://huggingface.co/settings/tokens>.
+2. Create a **read** token at <https://huggingface.co/settings/tokens> — on Hugging Face, not on
+   GitHub. It starts with `hf_`.
 3. Give it to the app, in this discovery order (first hit wins):
 
 ```bash
@@ -646,7 +664,8 @@ upstream behaviour, drafted as issues in [`docs/UPSTREAM.md`](docs/UPSTREAM.md).
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `HF_AUTH_REQUIRED` (exit 6) | the detection repo is gated and the token cannot see it | accept the terms, then `python scripts/check_hf_access.py`; with the bundle present, `--offline` sidesteps it entirely |
+| `HF_AUTH_REQUIRED` (exit 6) | the detection repo is gated and the token cannot see it — most often because it is a **GitHub** token (`github_pat_…`/`ghp_…`) rather than a Hugging Face one (`hf_…`), or because the access terms were never accepted | read [token setup](#hugging-face-token-setup), then `python scripts/check_hf_access.py`; with the bundle present, `--offline` sidesteps it entirely |
+| `401 Unauthorized` on `…/resolve/main/…model.onnx`, right after a run of `200 OK` lines | that is what a **gated** repo looks like in a log: the file *list* is public, the *files* are not. It is not a partial success | same as above — an `hf_` token from huggingface.co, terms accepted. `python scripts/check_hf_access.py` says which of the two it is |
 | `MODEL_NOT_FOUND` (exit 12) | that variant is not in the bundle | `python scripts/fetch_models.py --variants NAME`, or pick a bundled one from `--model-status` |
 | `ENGINE_LOAD_FAILED` (exit 8) naming a bundled file, with `expected` and `got` in its details | the file **is** there and is not the bytes `MANIFEST.json` recorded — a half-copy, a hand-placed LFS pointer, a bad merge | `python scripts/fetch_models.py --verify`, then `--variants NAME` to re-vendor that one file. Absent and unusable are different faults and are answered differently: the hash is only checked once a load has already failed, and offline the message says it did not retry (online it retried once, and says that too) |
 | `ENGINE_LOAD_FAILED: OCR backend is incomplete` | the `[ocr]` extra is missing | `pip install -e ".[ocr]"` (or run `--mock` to work without torch) |

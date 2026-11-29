@@ -1777,3 +1777,67 @@ the order rather than the intention.
 **Python 3.14 stays on hold**, by the operator's instruction: the fork-and-fix of
 `dghs-imgutils` for numpy 2 / 3.14 is planned outside this repository, so nothing here blocks on
 it and nothing here pretends it is solved.
+
+
+---
+
+## P11 — the credential round (2026-11-29)
+
+The operator installed `v0.2.0` and reported that "the token does not work, either from cli and
+from GUI", with a log attached. The log was the diagnosis: `GET /api/models/deepghs/AnimeText_yolo`
+→ 200, `GET …/tree/main?recursive=true` → 200, then `HEAD …/yolo12m_animetext/model.onnx` → **401**,
+eight times between 15:25:00 and 15:25:55, and no message. The token was
+`github_pat_…` — a GitHub fine-grained PAT, made at `github.com/settings/personal-access-tokens`,
+handed to `huggingface.co`.
+
+Verified against the live repo with credentials of the correct *shape* and none of the operator's:
+anonymous → 401, `github_pat_…` → 401, `hf_…` (invalid) → 401, a real `hf_…` token → **200, 80709725
+bytes**. Our own `_hf_download` fetched `yolo12m_animetext/labels.json` from the gated repo in the
+same sitting, so nothing in the pipeline was broken. The 200s-then-401 pattern is simply what a
+gated repo looks like in a log: the file *list* is public, the *files* are not.
+
+**D106 — a credential is named by what it is, and every refusal says what the right one is.**
+`core/model_store.py` now owns the vocabulary next to `discover_hf_token`: HF prefixes (`hf_`,
+`api_org_`, `api_`), GitHub's six (`github_pat_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`), and
+`describe_hf_token()` → `{kind, usable, message}`, which never repeats the value. A GitHub token
+is refused where it is typed — `--hf-token` exits 2 before dispatch, the panel warns while the
+keys are still moving, `apply_hf_token` will not hand one to an engine, and
+`scripts/fetch_models.py` / `scripts/check_hf_access.py` say it before a byte is requested. An
+unfamiliar shape is a warning and the run continues: legacy HF tokens carry no prefix, and a guess
+of ours is not worth stopping a job over. Every message names the right credential by its shape and
+its URL, because "authentication failed" is not an actionable sentence.
+
+**D107 — one request, asked by us, before the library makes eight.** A file that is not in the
+bundle is resolved by imgutils' own HTTP client, with its own retries, outside our `try/except`;
+that is why the operator's refusal arrived as HTTP log lines and nothing else. `_preflight_hub()`
+answers the same question with one HEAD, no retries, a 10 s timeout, and a verdict cached per
+(repo, token fingerprint) — the key is a hash, never the token. Only 401/403 is cached and raised;
+a timeout, a proxy, a 500 or a missing `huggingface_hub` returns quietly and leaves the download to
+try, so the pre-flight is never itself the reason something failed. Offline never asks.
+
+**D108 — a token that is set has to be a token that is used.** `_ensure_yolo()` was handing the
+backend `self._hf_token` — the explicit value only — while its own downloads used the *discovered*
+token (explicit > `$HF_TOKEN` > token file). `huggingface_hub` happens to read `$HF_TOKEN` itself,
+so the discrepancy hid; this project's token file is not something the library knows, and a token
+typed into the panel after startup never reached the backend object the listing had already built.
+The backend is now built with the discovered token, and `set_hf_token()` pushes a change into a
+live backend. One existing test asserted the old contract (`hf_token is None`, "env fallback
+happens inside imgutils") and was rewritten to the new one.
+
+**Two things fell out of the work.** `scripts/check_hf_access.py` had a latent crash on its
+early-exit paths — `_prose()` read `report["ok"]`, which only the end of a full run sets, so a
+machine without `huggingface_hub` got a `KeyError` instead of the sentence the script exists to
+print; the new check walked into it and both paths are fixed. And the operator's pasted terminal
+transcript, which contains live GitHub tokens, was sitting in the workspace untracked but *not*
+ignored: one `git add -A` from the published repository. `.unsloth_attachments/` and
+`studio_exec_*.py` are now ignored, `test_no_secret_travels_in_the_tree` skips that directory **and
+asserts the ignore rule still exists**, so the skip cannot quietly become a hole.
+
+**The operator's tokens must be revoked.** Three fine-grained PATs were pasted into this
+conversation and one into a terminal transcript; whatever their scopes, they are no longer secret.
+
+Also fixed while here, because it failed for the wrong reason: two of the live-server rebind tests
+bound the *default* MCP port, so they failed on any machine where the app happened to be running —
+which is precisely the condition of the person developing it. They pick their own port now.
+
+1371 offline tests became 1416.

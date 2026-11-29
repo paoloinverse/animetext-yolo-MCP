@@ -42,7 +42,7 @@ means the claim is a number someone actually took.
 
 ## The checklist
 
-138 requirements, each with the evidence that proves it. A row cites a test node id, a command, or a check in `tests/test_p8_qa.py`; `TestTheTableItself::test_evidence_points_at_tests_that_exist` fails the suite if one of those stops existing.
+141 requirements, each with the evidence that proves it. A row cites a test node id, a command, or a check in `tests/test_p8_qa.py`; `TestTheTableItself::test_evidence_points_at_tests_that_exist` fails the suite if one of those stops existing.
 
 Suite at sign-off (2026-11-26): **1369 offline tests** (+40 `-m models`), 21 MCP tools, 6 resources, 14 error codes, 91 matrix faults. `test_the_suite_has_not_shrunk_since_sign_off` treats those as floors.
 
@@ -67,8 +67,9 @@ Suite at sign-off (2026-11-26): **1369 offline tests** (+40 `-m models`), 21 MCP
 | [P8](#p8) — What Part 8 added | 10 |
 | [P9](#p9) — What Part 9 added (the five approved enhancements, D80–D94) | 16 |
 | [P10](#p10) — What P10 added (a live evaluation of the shipped app, D101–D105) | 6 |
+| [P11](#p11) — What P11 added (the credential round, D106–D108) | 3 |
 | [PUB](#pub) — The publication boundary (D95, amending D26) | 1 |
-| **Total** | **138** |
+| **Total** | **141** |
 
 ### GOAL — The product the goal paragraph asked for
 
@@ -301,6 +302,14 @@ Suite at sign-off (2026-11-26): **1369 offline tests** (+40 `-m models`), 21 MCP
 | `P10-4` | The Hugging Face token has a field; it stays out of the config and the log (D103) | P10 evaluation, 'CLI only confuses the typical users' | ✅ | `test_p10_interface.py` `TestHfTokenField::test_setting_it_reaches_the_engine_not_the_config`<br>`test_p10_interface.py` `TestHfTokenField::test_the_field_never_shows_the_value` |
 | `P10-5` | A dataset browser: click to display, select to process, one job at a time — and the MCP always wins the slot (D104, D105) | P10 evaluation | ✅ | `test_p10_interface.py` `TestDatasetBrowser::test_clicking_a_filename_displays_it`<br>`test_p10_interface.py` `TestDatasetBrowser::test_the_selected_pages_are_processed_one_at_a_time`<br>`test_p10_interface.py` `TestDatasetBrowser::test_an_mcp_run_is_refused_while_a_page_is_reading` |
 | `P10-6` | The README walks someone who does not code through a virtual environment | P10 evaluation | ✅ | `test_p8_packaging.py` `TestReadmeDocumentsTheProduct` |
+
+### P11 — What P11 added (the credential round, D106–D108)
+
+| ID | Requirement | Source | Status | Evidence |
+|---|---|---|---|---|
+| `P11-1` | A credential is named by what it is: a GitHub token is refused where it is typed, and every refusal says what the right one is (D106) | P11 evaluation, 'the token does not work, either from cli and from GUI' | ✅ | `test_p11_token.py` `TestTokenShape`<br>`test_p11_token.py` `TestCliRefusesBeforeDispatch`<br>`test_p11_token.py` `TestPanel` |
+| `P11-2` | A Hub refusal is answered in one request, in words, on the path that used to retry in silence (D107) | P11 evaluation, eight 401s in 55 seconds | ✅ | `test_p11_token.py` `TestPreflight` |
+| `P11-3` | A token set after the backend exists reaches the backend, and the backend is built with the discovered token (D108) | P11 evaluation | ✅ | `test_p11_token.py` `TestTokenReachesTheLiveBackend`<br>`test_detection.py` `TestListModels::test_token_is_passed_to_the_underlying_class` |
 
 ### PUB — The publication boundary (D95, amending D26)
 

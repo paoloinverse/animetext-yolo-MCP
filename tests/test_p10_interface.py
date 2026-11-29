@@ -182,6 +182,9 @@ class TestRebindALiveServer:
         from animetext_studio.gui.app import build_service, start_mcp
 
         window, manager = make_window(qtbot)
+        # Never the default port: whoever runs the suite may well have the app open, and this
+        # test is about a socket somebody else is already holding.
+        window.config.mcp.port = free_port()
         service = build_service(manager, window.config, mock=True, window=window)
         server, info = start_mcp(service, window.config, window=window)
         window.mcp_service, window.mcp_server = service, server
@@ -203,6 +206,7 @@ class TestRebindALiveServer:
         from animetext_studio.gui.app import build_service, start_mcp
 
         window, manager = make_window(qtbot)
+        window.config.mcp.port = free_port()          # same reason as the test above
         service = build_service(manager, window.config, mock=True, window=window)
         server, info = start_mcp(service, window.config, window=window)
         window.mcp_service, window.mcp_server = service, server

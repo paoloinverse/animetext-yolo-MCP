@@ -148,6 +148,9 @@ def seams(monkeypatch):
 
     monkeypatch.setattr(det, "_import_yolo_model", lambda: FakeYOLO)
     monkeypatch.setattr(det, "_hf_download", fake_download)
+    # The Hub itself is out of the picture here, and the pre-flight is a Hub call: with these
+    # seams a non-bundled file falls through to FakeYOLO exactly as it always did.
+    monkeypatch.setattr(det, "_preflight_hub", lambda *a, **k: None)
     return types.SimpleNamespace(downloads=downloads, engine_yolo=lambda: FakeYOLO.instances[-1])
 
 
@@ -267,11 +270,18 @@ class TestListModels:
         assert len([d for d in seams.downloads if d["filename"].endswith("model.onnx")]) == 1
 
     def test_token_is_passed_to_the_underlying_class(self, seams, monkeypatch):
+        """D108: the backend is built with the discovered token, not only a typed-in one.
+
+        It used to be handed None on the assumption that the library would find the credential
+        itself — which is true of `$HF_TOKEN` and of a `huggingface-cli login` token, and false of
+        this project's own token file. Two Hub paths in one process, two answers about who is
+        calling: the download went out authenticated and the model load did not.
+        """
         monkeypatch.setenv("HF_TOKEN", "env-token")
         det.DetectionEngine()._ensure_yolo()
-        assert seams.engine_yolo().hf_token is None   # env fallback happens inside imgutils
+        assert seams.engine_yolo().hf_token == "env-token"
         det.DetectionEngine(hf_token="explicit")._ensure_yolo()
-        assert seams.engine_yolo().hf_token == "explicit"
+        assert seams.engine_yolo().hf_token == "explicit"   # explicit still wins
 
 
 # ---------------------------------------------------------------------------

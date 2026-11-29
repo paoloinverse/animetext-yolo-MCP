@@ -145,6 +145,77 @@ def discover_hf_token(explicit: Optional[str] = None) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# What a token should be (decision D106)
+#
+# The first Hub failure a new user meets is not a network failure or a bad token: it is a
+# token from the wrong website. `--hf-token` and the panel's field both say "token", and the
+# page most people have open is github.com/settings/personal-access-tokens. A GitHub token is
+# not a broken Hugging Face token — it is another site's credential, and huggingface.co will
+# answer 401 to it forever, through however many retries the HTTP layer underneath feels like.
+# Saying "authentication failed" to that is a wasted afternoon; naming the site it came from
+# and the string the right one starts with is one line of text.
+# ---------------------------------------------------------------------------
+
+#: A Hugging Face token starts with one of these. ``hf_`` is what the site issues today;
+#: ``api_org_``/``api_`` are the older organisation and personal forms still in the wild.
+HF_TOKEN_PREFIXES = ("hf_", "api_org_", "api_")
+
+#: Prefixes that belong to GitHub, and only to GitHub.
+GITHUB_TOKEN_PREFIXES = ("github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_")
+
+#: Where the right credential is minted, and where the wrong one usually comes from.
+HF_TOKEN_URL = "https://huggingface.co/settings/tokens"
+GITHUB_TOKEN_URL = "https://github.com/settings/personal-access-tokens"
+
+#: The standing explanation, quoted into every message so a failure never says only "no".
+HF_TOKEN_HELP = (
+    f"The token this app needs is a Hugging Face token: a string starting with \"hf_\", made at "
+    f"{HF_TOKEN_URL} (Type: Read) for the account that has accepted the access terms at "
+    f"{{gated_repo_url}}. A GitHub token — \"github_pat_…\" or \"ghp_…\", from "
+    f"{GITHUB_TOKEN_URL} — is a different site's credential and will always be refused here."
+)
+
+
+def describe_hf_token(token: Optional[str]) -> dict:
+    """Say what kind of token this looks like, without ever repeating its value.
+
+    Returns ``{"kind": ..., "usable": ..., "message": ...}``:
+
+    * ``absent``       — nothing typed: the caller falls back to ``$HF_TOKEN``/a token file.
+    * ``huggingface``  — right shape. No message.
+    * ``github``       — another site's credential. ``usable`` is False: it cannot work, so the
+                         caller should say so instead of spending a retry loop proving it.
+    * ``unknown``      — neither shape. ``usable`` stays True, because legacy HF tokens have no
+                         prefix at all; the message names what a current one looks like.
+
+    Never raises, never logs, and no returned string contains the token.
+    """
+    value = str(token).strip() if token else ""
+    help_text = HF_TOKEN_HELP.format(gated_repo_url=f"https://huggingface.co/{DETECTION_REPO}")
+    if not value:
+        return {"kind": "absent", "usable": True, "message": ""}
+    lowered = value.lower()
+    if lowered.startswith(HF_TOKEN_PREFIXES):
+        return {"kind": "huggingface", "usable": True, "message": ""}
+    if lowered.startswith(GITHUB_TOKEN_PREFIXES):
+        matched = next(p for p in GITHUB_TOKEN_PREFIXES if lowered.startswith(p))
+        return {
+            "kind": "github",
+            "usable": False,
+            "message": (
+                "That is a GitHub token, not a Hugging Face one — Hugging Face has no idea what "
+                f"a \"{matched}…\" is and will answer 401 to it. " + help_text
+            ),
+        }
+    return {
+        "kind": "unknown",
+        "usable": True,
+        "message": "That does not look like a Hugging Face token, which starts with \"hf_\". "
+                   "Trying it anyway. " + help_text,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Root resolution
 # ---------------------------------------------------------------------------
 

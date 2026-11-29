@@ -66,6 +66,13 @@ bench/
 # of it is about this machine and this conversation, not about the software.
 github_inputs.md
 
+# --- what the chat/IDE drops beside the project ----------------------------
+# Pasted logs, terminal transcripts, tool scratch. None of it is project content — and the
+# first one to arrive was a terminal transcript with live GitHub tokens in it: untracked, yes,
+# but one `git add -A` away from being published next to the code.
+.unsloth_attachments/
+studio_exec_*.py
+
 # --- scratch, tooling droppings, this machine's tool caches ---------------
 # None of these belong to the project: they are the environment it happened to be built in.
 .npm/
