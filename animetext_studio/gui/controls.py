@@ -8,6 +8,7 @@ state crosses the boundary — so a test can set the whole panel without touchin
 from __future__ import annotations
 
 import re
+from html import escape
 from typing import Any, Iterable, Optional
 
 from PySide6.QtCore import Qt, Signal
@@ -69,6 +70,8 @@ class ControlPanel(QWidget):
     mcp_bind_requested = Signal(str, int)
     #: P10.3: an HF token was typed in — the window hands it to the engines, never to the config
     hf_token_requested = Signal(str)
+    #: A click on the one action the weights hint offers (P13.1): "finish", "retry", …
+    weights_action_requested = Signal(str)
 
     def __init__(self, config: Optional[AppConfig] = None, parent: Optional[QWidget] = None,
                  *, mock: bool = False) -> None:
@@ -197,6 +200,9 @@ class ControlPanel(QWidget):
         self.weights_hint.setObjectName("hint")
         self.weights_hint.setWordWrap(True)
         self.weights_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # Only a hint with an action attached is rich text, so only then does it accept a click;
+        # `set_weights_hint` flips the flags. The signal goes to the window, which owns the thread.
+        self.weights_hint.linkActivated.connect(self.weights_action_requested.emit)
         form.addRow("", self.weights_hint)
 
         self.iou_spin = QDoubleSpinBox(box)
@@ -622,9 +628,22 @@ class ControlPanel(QWidget):
         self.hf_token_status.setText(text)
         self.hf_token_edit.setPlaceholderText("hf_…" if not text else text)
 
-    def set_weights_hint(self, text: str) -> None:
-        """One line under the model list: where the weights are, and what would put them here."""
-        self.weights_hint.setText(text)
+    def set_weights_hint(self, text: str, action=None) -> None:
+        """One line under the model list: where the weights are, and what would put them here.
+
+        `action` is a `(label, key)` pair, and turns the line into the offer the gate computed --
+        a thing the user can click instead of a thing they have to read and then type. Plain text
+        stays plain text, selectable, with no pointer affordance.
+        """
+        flags = Qt.TextInteractionFlag.TextSelectableByMouse
+        if action:
+            label, key = action
+            self.weights_hint.setText(f"{escape(text)} <a href=\"{escape(str(key))}\">"
+                                      f"{escape(str(label))}</a>")
+            flags |= Qt.TextInteractionFlag.TextBrowserInteraction
+        else:
+            self.weights_hint.setText(text)
+        self.weights_hint.setTextInteractionFlags(flags)
         self.weights_hint.setVisible(bool(text))
 
     def _token_echo_changed(self, shown: bool) -> None:
@@ -641,3 +660,16 @@ class ControlPanel(QWidget):
 
     def _token_pressed(self) -> None:
         self.hf_token_requested.emit(self.hf_token_value())
+
+    def focus_hf_token(self) -> None:
+        """Put the cursor in the token field. The gate offers this instead of a lecture.
+
+        The offer arrives because the weights were refused or absent, so the useful next
+        gesture is typing, not reading: scroll to the field, focus it, and leave whatever is
+        there selected (P13.1).
+        """
+
+        self.hf_token_edit.setVisible(True)
+        self.hf_token_edit.setEnabled(True)
+        self.hf_token_edit.setFocus()
+        self.hf_token_edit.selectAll()

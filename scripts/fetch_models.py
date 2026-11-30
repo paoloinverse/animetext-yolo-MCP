@@ -287,19 +287,33 @@ def main(argv=None) -> int:
             if repo == "__ocr__":
                 continue
             meta = files.get(fname, {})
-            if not args.force and _already_there(dest, meta, manifest_existing, root):
-                print(f"  keep   {fname:38}{_fmt(meta.get('size'))} (already on premises)")
-            elif meta.get("size") is None and fname.rsplit("/", 1)[-1] not in ("model.onnx",):
+            want = meta.get("size")
+            if meta.get("size") is None and fname.rsplit("/", 1)[-1] not in ("model.onnx",):
                 continue          # optional metadata this variant does not ship
-            else:
-                print(f"  fetch  {fname:38}{_fmt(meta.get('size'))}")
-                try:
-                    hf_hub_download(repo_id=DETECTION_REPO, filename=fname,
-                                    local_dir=str(store.detection_root), token=_token(args))
-                except Exception as exc:                                  # noqa: BLE001
-                    failures.append(f"{DETECTION_REPO}/{fname}: {type(exc).__name__}: {exc}")
-                    print(f"    FAILED {type(exc).__name__}: {exc}", file=sys.stderr)
-                    continue          # never record a file we did not get, optional or not
+            if not args.force and _already_there(dest, meta, manifest_existing, root):
+                print(f"  keep   {fname:38}{_fmt(want)} (already on premises)")
+                entries.append(_entry(dest, DETECTION_REPO, rev, args.with_sha256, root))
+                continue
+            why = " (forced)" if args.force else ""
+            print(f"  fetch  {fname:38}{_fmt(want)}{why}")
+            try:
+                hf_hub_download(repo_id=DETECTION_REPO, filename=fname,
+                                local_dir=str(store.detection_root), token=_token(args))
+            except Exception as exc:                                  # noqa: BLE001
+                failures.append(f"{DETECTION_REPO}/{fname}: {type(exc).__name__}: {exc}")
+                print(f"    FAILED {type(exc).__name__}: {exc}", file=sys.stderr)
+                continue          # never record a file we did not get, optional or not
+            # The Hub client is not trusted to have left what it promised: a local-dir download
+            # that got a 401, a 502 or an interrupted transfer can still leave a small file, and
+            # that file is what every later run would open. Same rule as the runtime (D111).
+            if not dest.is_file() or dest.stat().st_size != want:
+                got = dest.stat().st_size if dest.is_file() else None
+                failures.append(
+                    f"{DETECTION_REPO}/{fname}: came back as {_fmt(got)} of {_fmt(want)} bytes"
+                    + (" - run again, or delete the file and run again" if got else
+                       " - nothing was written"))
+                print(f"    INCOMPLETE {_fmt(got)} of {_fmt(want)} bytes", file=sys.stderr)
+                continue
             entries.append(_entry(dest, DETECTION_REPO, rev, args.with_sha256, root))
 
         # Extras that happen to be on disk (e.g. a hand-copied model.pt): record their

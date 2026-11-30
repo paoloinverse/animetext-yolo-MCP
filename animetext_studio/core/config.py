@@ -160,6 +160,15 @@ class PathsConfig:
     #: True -> never touch the network: only bundled weights (or an already-populated
     #: HF cache) may be used, and anything missing fails with MODEL_NOT_FOUND.
     offline: bool = False
+    #: P13.3: where the *detection* weights are kept, for people who do not want them in
+    #: the Hugging Face cache. "" (the default) -> the HF cache, as huggingface_hub
+    #: chooses. Otherwise a directory: a bare name is taken under the project root, an
+    #: absolute path (or ``~/...``) is used as given. Fetched into ``<dir>/<variant>/``
+    #: with huggingface_hub's ``local_dir``, so the file is a plain
+    #: ``<dir>/<variant>/model.onnx`` at its final size - no blobs, no symlinks, no
+    #: ``.incomplete`` to go stale. Nothing is moved automatically; see
+    #: :func:`animetext_studio.core.weights_gate.migrate_to_local_dir`.
+    weights_local: str = ""
 
 
 @dataclass
@@ -399,6 +408,9 @@ def validate_config_dict(
     for key in ("hf_cache_dir", "last_image_dir", "export_dir", "models_dir"):
         _check_opt_str(errors, f"paths.{key}", get("paths", key, getattr(pa, key)))
     _check_bool(errors, "paths.offline", get("paths", "offline", pa.offline))
+    # P13.3: a directory, or "" for the HF cache. A non-string is the only real error;
+    # an odd path is normalised at the gate, which reports it as a finding.
+    _check_opt_str(errors, "paths.weights_local", get("paths", "weights_local", pa.weights_local))
 
     h = HfConfig()
     token_env = get("hf", "token_env", h.token_env)

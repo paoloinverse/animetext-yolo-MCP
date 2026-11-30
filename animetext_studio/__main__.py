@@ -11,17 +11,49 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Optional, Sequence
 
 from . import APP_NAME, __version__
 from .core.cli import parse_args
 from .core.config import AppConfig, resolve_config, save_config_file, validate_config_file
 from .core.model_store import ModelStore, describe_hf_token
-from .core.types import ErrorCode, StudioError
+from .core.types import EXIT_CODES, ErrorCode, StudioError
 
 
 def _print_error(err: StudioError) -> None:
     print(json.dumps({"error": err.to_dict()}, ensure_ascii=False), file=sys.stderr)
+
+
+def _weights_action(args, config, *, repair: bool) -> int:
+    """`--verify-weights` / `--repair-weights` (P13.1): the disk's verdict on the weights.
+
+    Verify is a read. Repair is that same read and then the two actions the live run asked to
+    have done at startup: remove the cache metadata that claims weights it does not hold, then
+    fetch -- or finish -- what is missing, one attempt per file and only with a token, because
+    the repo is gated. Prose first, JSON on ``--verbose``, and an exit code a CI job can gate on
+    without parsing sentences: 0 when every variant has bytes a job can run on, MODEL_NOT_FOUND
+    (12) when it does not.
+    """
+
+    from .core import weights_gate
+
+    local = str(config.paths.weights_local or "").strip()
+    report = weights_gate.ensure_weights(
+        [config.detection.model] if config.detection.model else None,
+        store=ModelStore(config.paths.models_dir, offline=config.paths.offline),
+        offline=True if config.paths.offline else None,
+        fetch=repair and not config.paths.offline,
+        token=args.hf_token,
+        finish_partial=repair,
+        local_dir=Path(local).expanduser() if local else None)
+    for line in weights_gate.screen_lines(report):
+        print(line)
+    for path in report.cleaned:
+        print(f"  removed {path}")
+    if args.verbose:
+        print(json.dumps(report.as_dict(), indent=2, ensure_ascii=False))
+    return 0 if report.ok else EXIT_CODES[ErrorCode.MODEL_NOT_FOUND]
 
 
 def _doctor_action(args, config) -> int:
@@ -311,6 +343,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                     offline=config.paths.offline).status(),
                          indent=2, ensure_ascii=False))
         return 0
+
+    # The weights gate (P13.1): are the detection weights actually on disk? The hub's own
+    # index is not consulted, because that index is what lied -- a snapshot entry with no
+    # bytes behind it still answers a query. Verify reads; repair reads and acts, once.
+    if getattr(args, "verify_weights", False) or getattr(args, "repair_weights", False):
+        return _weights_action(args, config,
+                               repair=bool(getattr(args, "repair_weights", False)))
 
     # The doctor (P9.5) runs before anything that could load a model: it is read-only,
     # offline-safe and never imports a backend. Its exit code is the one the next real

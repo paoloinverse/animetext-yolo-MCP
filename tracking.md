@@ -1841,3 +1841,64 @@ bound the *default* MCP port, so they failed on any machine where the app happen
 which is precisely the condition of the person developing it. They pick their own port now.
 
 1371 offline tests became 1416.
+
+
+## P13 — the weights gate: the disk is the only witness
+
+A live run ended with the app saying *model not found* about a model it had just been told was
+already downloaded. The cache held 44 KB where 80 MB belongs: the ref was written, a snapshot
+entry pointed at a blob that was never filled, and `huggingface_hub` answered a query for that
+path as though it were the weights. Every layer above the disk agreed with it. Nothing in the
+chain had looked at the bytes, so the app believed a file that was not there, and the operator
+was told to delete the cache by hand — advice that treats the symptom and blames the user for it.
+
+The fix is a startup check that trusts nothing but the filesystem. `core/hf_cache.py` reads the
+cache layout directly and answers one question per file: are the bytes there, at the size they
+should be, with a `.incomplete` beside them saying a download stopped? `core/weights_gate.py`
+acts on that: it removes the entries whose claim the disk does not support (reporting every path
+it deletes), offers a stopped download to be finished rather than deleting the 60 MB somebody
+already waited for, and — only if a token is already in hand — asks for the missing bytes once,
+then believes the disk again rather than the library that promised them.
+
+Three behaviours had to be measured rather than assumed, because guessing is what produced the
+original bug. A symlink inside `snapshots/` resolves against its own directory, and the blob it
+names may live per-repo, at the hub root, or — for a Xet-backed file — one further link away in a
+shared content store; a reader that reproduces the hub's path arithmetic by hand reports a real
+37 MB model as missing. A short blob with our own unfinished download next to it is a *partial to
+finish*, not a *lie to delete*, and those two words trigger opposite behaviour downstream. And
+`hf_hub_download(local_dir=...)` writes `d/<filename>`, flat — not nested under the repo id —
+which is worth knowing before deciding where a local models folder's files are.
+
+**The GUI part.** `gui/app.py` called `start_weights_check()`; the method did not exist, so every
+plain launch was one attribute away from a crash. It now runs the gate on a worker thread and
+reports through a signal, because a fetch of tens of megabytes that happens on the UI thread is
+the frozen-window bug this project has already been told about once. The panel's hint line had
+been built to carry a clickable action and nothing was feeding it; the gate's single next step now
+goes into it, so a refused weight offers *finish the download* or *add a Hugging Face read token*
+as a link, and clicking the second one names the kind of token, links the settings page, and puts
+the cursor in the field. A token typed there is used for the check and never written to config.
+
+**Two roads, as asked for, plus the exit code to hang CI on.** `--verify-weights` reads and
+reports; `--repair-weights` reads, cleans, fetches and finishes. Both print the failure class
+rather than a shrug — no token, a token the repo refused, no network, a download that stopped, a
+file whose size contradicts the manifest — and exit 0 or 12 (`MODEL_NOT_FOUND`) so a check can
+gate on the number instead of parsing prose. "Absent" alone was not acceptable output: a report
+that ends on a diagnosis without the sentence that follows it leaves the next move as a guess.
+
+**Half-finished work found on the way, all of it real.** `core/hf_token.py` and the gate's own
+test file were never committed, so a clone could not import the package. `paths.weights_local`
+existed in the config but not in the schema, which made twelve config-validation tests red.
+Three CLI flags and that one key were missing from the README, which the packaging tests police —
+they failed correctly and the README grew. A test fixture wrote `refs/main` without creating
+`refs/`, so it passed only on a machine where the directory already existed. And `hf_cache`'s own
+stale-metadata wording had drifted away from the phrase its test asserted.
+
+**What was proven live, on small variants, under a plain launch's default config.** A clone with
+no bundle and no manifest: both variants fetched, sha256 matching the manifest for both, a second
+launch fetching nothing. The 44 KB state rebuilt on purpose: read as stale metadata, one entry
+removed, one clean retry, `ready`. A cold cache through `--repair-weights`: 11 MB on disk, exit 0.
+A revoked token from the leftover local token file: refused, named as a refused token, secret not
+echoed, exit 12. A local models folder: `yolo12n_animetext/model.onnx`, 10,502,045 bytes, read
+back from there the next time.
+
+1447 offline tests became 1465.

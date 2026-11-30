@@ -120,6 +120,11 @@ def run_gui(args, config: AppConfig, *, smoke: bool = False) -> int:
         plan = manager.ocr.plan()
         print(f"OCR plan: bundled={plan['bundled']} device={plan['requested_device']} "
               f"graphs={plan['use_cuda_graph']} offline={plan['offline']}", file=sys.stderr)
+    # P13.1: the weights are checked on disk here, in a worker thread, so the window comes up
+    # either way and a 100 MB fetch never looks like a frozen GUI. `--no-weights-check` skips it.
+    if not smoke and not getattr(args, "mock", False) \
+            and not getattr(args, "no_weights_check", False):
+        window.start_weights_check()
     if smoke:
         try:
             app.processEvents()

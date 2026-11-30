@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
+from ..core import weights_gate
 from ..core.annotation import (CONTAINMENT_MARK, FLAG_MARKS, flag_marks, flag_note,
                                flagged_count)
 from ..core.config import (
@@ -58,6 +59,11 @@ class MainWindow(QMainWindow):
     #: (names, error) from the model-list worker. The thread must not touch a widget, so it
     #: reports through this and the window repaints on its own thread (P9.2).
     model_list_ready = Signal(list, str)
+
+    #: The weights check (:mod:`animetext_studio.core.weights_gate`) runs on its own thread
+    #: and reports through this: a fetch of tens of megabytes must never look like a frozen
+    #: window, and a thread that touches a widget is the bug pattern P9.2 named (P13.1).
+    weights_check_ready = Signal(object)
 
     #: The result-1.2 observations, spelled out in one place (P8.6) so the table header and
     #: the summary tooltip cannot drift from what `flag_marks` actually paints.
@@ -112,6 +118,7 @@ class MainWindow(QMainWindow):
         # P9.2: the listing worker reports through this signal — it must not touch a widget from
         # its own thread, and the window is the only thing that knows which widgets exist.
         self.model_list_ready.connect(self.on_model_list)
+        self.weights_check_ready.connect(self._on_weights_check)
 
         QShortcut(QKeySequence("Ctrl+V"), self, activated=self.paste_from_clipboard)
         self.panel.set_models(self._startup_catalog(), offline=bool(self._config.paths.offline))
@@ -318,6 +325,10 @@ class MainWindow(QMainWindow):
         self.panel.mcp_copy_requested.connect(self.copy_mcp_endpoint)
         self.panel.mcp_bind_requested.connect(self.apply_mcp_bind)
         self.panel.hf_token_requested.connect(self.apply_hf_token)
+        # A token typed into Access is worth checking against the disk straight away: it is
+        # most likely being typed *because* the weights were refused (P13.1).
+        self.panel.hf_token_requested.connect(self._weights_token_offered)
+        self.panel.weights_action_requested.connect(self._on_weights_action)
         row.addWidget(self.panel)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical, body)
@@ -660,6 +671,89 @@ class MainWindow(QMainWindow):
         self._preloading = False
         self.refresh_engine_badge()      # the badge reads `status()`, which now knows it is warm
         self._say(report.summary() if report is not None else "warm-up finished")
+
+    # -- the weights gate (P13.1) ------------------------------------------
+
+    def start_weights_check(self, *, finish_partial: bool = False) -> bool:
+        """Prove the detection weights are really on disk, before a job could be run.
+
+        :func:`animetext_studio.core.weights_gate.ensure_weights` on a worker thread: the disk
+        is the only witness (D111), a partial download is offered rather than deleted (D113),
+        and every path it removes is reported (D112). The window comes up whatever this finds,
+        and ``gui/app.py`` decides whether to ask at all.
+        """
+
+        if getattr(self, "_weights_checking", False):
+            return False
+        self._weights_checking = True
+        cfg = self._config
+        store = ModelStore(cfg.paths.models_dir, offline=cfg.paths.offline)
+        variant = str(cfg.detection.model or "").strip()
+        local = str(cfg.paths.weights_local or "").strip()
+        token = getattr(self, "_weights_token", None)
+        self._say("checking detection weights on disk\u2026")
+
+        def work() -> None:
+            try:
+                report: object = weights_gate.ensure_weights(
+                    [variant] if variant else None,
+                    store=store,
+                    offline=True if cfg.paths.offline else None,
+                    fetch=not cfg.paths.offline,
+                    token=token,
+                    finish_partial=finish_partial,
+                    local_dir=Path(local).expanduser() if local else None)
+            except Exception as exc:                                # noqa: BLE001
+                report = exc            # carried to the UI thread, never raised into a widget
+            self.weights_check_ready.emit(report)
+
+        threading.Thread(target=work, name="weights-check", daemon=True).start()
+        return True
+
+    def _weights_token_offered(self, token: str) -> None:
+        """Remember the typed token for the check only: it never enters the config (D11)."""
+
+        self._weights_token = str(token or "").strip() or None
+        if self._weights_token:
+            self.start_weights_check()
+
+    def _on_weights_check(self, report: object) -> None:
+        """The disk has spoken: say it plainly and offer the one thing it asks for (P13.1)."""
+
+        self._weights_checking = False
+        if not isinstance(report, weights_gate.Report):
+            detail = (f"{type(report).__name__}: {report}" if isinstance(report, BaseException)
+                      else str(report))
+            self._say(f"[!] weights check could not run \u2014 {detail[:180]}")
+            return
+        lines = weights_gate.screen_lines(report)
+        self._say(lines[0] if len(lines) == 1 else f"{lines[0]} \u2014 {lines[1]}")
+        if report.cleaned:
+            self._say(f"{lines[0]} \u2014 removed {len(report.cleaned)} cache entr"
+                      f"{'y' if len(report.cleaned) == 1 else 'ies'} that claimed weights "
+                      f"without holding them")
+        if report.ok:
+            where = report.files[0].where if report.files else weights_gate.READY
+            self.panel.set_weights_hint(f"detection weights ready \u2014 read from "
+                                        f"{where}")
+            return
+        # The gate computes one next step; the panel turns it into a link rather than a
+        # sentence the operator has to read, remember and type somewhere else (P13.1).
+        self.panel.set_weights_hint(f"[!] {(lines[-1] if len(lines) > 1 else lines[0])[:400]}",
+                                    weights_gate.gui_action_for(report))
+
+    def _on_weights_action(self, key: str) -> None:
+        """The offer under the model list was clicked (P13.1)."""
+
+        key = str(key or "")
+        if key == "resume":
+            self._say("finishing the download \u2014 the bytes already fetched are kept")
+            self.start_weights_check(finish_partial=True)
+        elif key == "token":
+            self._say("a Hugging Face *read* token: https://huggingface.co/settings/tokens "
+                      "\u2014 grant the access request on the model page too, then press "
+                      "Use token")
+            self.panel.focus_hf_token()
 
     def _set_busy(self, busy: bool) -> None:
         self.panel.set_busy(busy)

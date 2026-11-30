@@ -259,6 +259,13 @@
      ],
      "description": "On-premises model bundle root. null -> $ANIMETEXT_MODELS_DIR -> <package>/models. Weights found there are used instead of being downloaded (populated by scripts/fetch_models.py)."
     },
+    "weights_local": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Where detection weights are kept when the Hugging Face cache is not wanted. \"\" or null -> the HF cache, as huggingface_hub chooses. A bare name is taken under the project root; an absolute path or ~/... is used as given. Fetched with huggingface_hub's local_dir, so the file is a plain model.onnx at its final size: no blobs, no symlinks, no .incomplete to go stale. Nothing is moved automatically (weights_gate.migrate_to_local_dir does it on request)."
+    },
     "offline": {
      "type": "boolean",
      "description": "true -> never use the network: only bundled weights (or an already populated HF cache) may load; anything missing raises MODEL_NOT_FOUND."

@@ -51,6 +51,89 @@ one thing this app must not do.
 
 ## Boundary
 
+
+#### USER's LATEST INSTRUCTIONS
+The last modifications in github repo appears to be from 12 hours ago. Anything in the local workspace is more recent than that, my advice: re-test everything, and compare against what is in github. What is broken beyond hope: re-implement. 
+
+This is a sandbox with hard file limit of 100MB, that of course causes problems with any file from huggingface bigger than that. My orders (strict) test the hugging face model retrieval for the animetex-yolo models that are smaller than 100MB and thus known to fit compfortably within the 100MB limit per file. 
+
+If one or two of these DO ACTUALLY DOWNLOAD OR NOT, then the bug is clearly resolved. There is no need to attempt the impossible feat of downloading anything bigger than 100MB and then declare defeat and give up. Demostrate the download of a smaller version and if it works we have the almost certain proof that bigger file versions can work one in production. 
+
+This app is usually lanuched by the user without any CLI switches.Therefore, the default config is supposed to be a working one. Hence, I expect the small model download testing to be performed under default config conditions, so the missed download bug can be investigated in a meaningful way. 
+
+Confirm you got this plan.
+
+#### WHAT THIS MEANS FOR THE PLAN (assistant's reading, 2026-11-30)
+
+1. **Re-test everything against GitHub.** `origin/main` was last pushed ~12h ago (at
+   `e781172`); everything here is newer, so everything here is suspect. Re-run the
+   whole suite; anything broken beyond repair is re-implemented from the shipped
+   commit rather than nursed.
+2. **Sandbox has a hard 100 MB per-file limit.** A ~80 MB `model.onnx` fits; multi-GB
+   variants do not, and failing on those proves nothing. **Test retrieval of the
+   `deepghs/AnimeText_yolo` variants under 100 MB.** If one or two *actually* download
+   to real bytes on disk, the missed-download bug is resolved, and the big variants
+   working in production is near-certain. Do not attempt the impossible and then
+   declare defeat.
+3. **Test under default config, no CLI switches.** The app is normally launched with no
+   arguments, so the default config is what has to work: default cache, default
+   variants, no `--cache-dir` / `--weights-local` / other overrides. What passes here
+   must be what the user gets.
+4. **P13.1 is what makes 2 and 3 true for real users**: a startup check on disk terms,
+   one clean retry when the metadata lies, an offer to finish a partial.
+
+Work order: (a) verify the tree against `origin/main` and re-run the suite; (b)
+re-implement `core/weights_gate.py` — untracked, currently missing after an overwrite —
+against the modules that actually exist here; (c) the live default-config download test
+on sub-100 MB variants, with the gate as the thing doing it; (d) report the verdict as
+"downloaded N bytes, verified sha256, loaded, ran" or "did not", with the reason.
+
+
 Runtime keeps a cheap pre-open check as a safety net, but the decision belongs at startup: a job
 should fail because the machine is out of weight files in a way the operator was told about before
 pressing Generate, not discover it mid-page.
+
+---
+
+## Status — P13.1–P13.4 landed (2026-11-30)
+
+Retested against `origin/main` first: `main` was 2 commits past `v0.2.1`, and the working tree
+carried a further round of uncommitted work — including `core/hf_token.py` and
+`tests/test_weights_gate.py`, both **untracked**, so a fresh clone could not import the package
+at all. That is committed now.
+
+`core/weights_gate.py` was gone (destroyed by an overwrite: no commit, no `.pyc`). It was
+re-implemented against the contract its own test file states, and that file is what defines the
+module — `_download` as the single network seam, `expected_sizes` from the manifest,
+`gui_action_for`, `screen_lines`, `migrate_to_local_dir`.
+
+| slice | state | where |
+|---|---|---|
+| P13.1 startup gate | **done** | `core/weights_gate.py::ensure_weights`, `MainWindow.start_weights_check`, `--verify-weights` / `--repair-weights` / `--no-weights-check` |
+| P13.2 offer to finish a partial | **done** | `gui_action_for` → panel link → `_on_weights_action("resume")`, which re-runs with `finish_partial=True` |
+| P13.3 local models folder | **done as a config key** | `paths.weights_local` (+ schema, + gate, + `migrate_to_local_dir`). No GUI widget yet |
+| P13.4 surface the verdict | **done** | status line, panel hint with a clickable offer, `--verify-weights` exit codes 0 / 12 |
+
+What the byte reader had to learn, all of it measured rather than assumed:
+
+* A snapshot symlink's target means nothing except relative to the link's own directory, and the
+  blob store may be per-repo *or* at the hub root — and for a Xet-backed file the repo blob is
+  itself a link into a shared content store. The reader now tries the plausible bases and lets the
+  bytes decide; redoing the hub's path arithmetic by hand is how a real 37 MB file reads as
+  missing.
+* A short blob with *our own* unfinished download beside it is a partial to finish, not a lie to
+  delete. The two get opposite treatment everywhere downstream, so `hf_cache` keeps them apart.
+* A complete file can still have an unfinished sibling: reported, without changing the file's
+  verdict.
+* `hf_hub_download(local_dir=d)` in the current hub writes `d/<filename>` (flat), not
+  `d/<org>--<repo>/`. Both are read; the flat layout is what the config documents.
+
+Still open, deliberately:
+
+1. A fresh clone has no `MANIFEST.json` (nothing under `models/` is published), so
+   `expected_sizes` is empty there and "complete" falls back to the 1 MiB floor. The expected size
+   should come from the hub's own file metadata during the fetch, before any manifest exists.
+2. `paths.weights_local` has no GUI widget. The key works and the gate honours it; the switch is
+   the remaining slice.
+3. Moving an existing cache into a local folder stays opt-in, through
+   `weights_gate.migrate_to_local_dir(..., apply=True, remove_source=…)`.

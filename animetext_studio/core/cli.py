@@ -125,6 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="never use the network: only bundled/cached weights may load")
     hf.add_argument("--model-status", action="store_true",
                     help="print a JSON report of the on-premises model bundle and exit")
+    hf.add_argument("--verify-weights", action="store_true",
+                    help="read the detection weights off the disk (never the hub's opinion), "
+                         "print the verdict and exit. Reads nothing, downloads nothing.")
+    hf.add_argument("--repair-weights", action="store_true",
+                    help="as --verify-weights, and act: remove cache metadata that claims "
+                         "weights it does not hold, fetch what is missing with the token in "
+                         "hand, and finish a stopped download. Partial bytes are never "
+                         "deleted. Exit 0 ready, 12 (MODEL_NOT_FOUND) otherwise.")
+    hf.add_argument("--no-weights-check", action="store_true",
+                    help="do not run the startup weights check when the GUI opens")
     hf.add_argument("--doctor", action="store_true",
                     help="read-only environment report — the Python floor, the imgutils "
                          "import-time pip install, the numpy pin, torch/CUDA, the bundle, the "

@@ -179,6 +179,35 @@ python scripts/fetch_models.py --verify         # human-readable, exits 1 if inc
 animetext-studio --doctor                       # the whole machine: deps, pins, bundle, token, font
 ```
 
+**The weights check on startup.** A clone has no bundle and no manifest, so the weights come out
+of the Hugging Face cache instead — and that cache can *look* populated while holding nothing:
+a download that stopped mid-flight leaves the ref, the snapshot entry and the metadata behind, and
+`huggingface_hub` will still answer "here it is" with a path to 44 KB where 80 MB belongs. So the
+app asks the disk instead, on launch, without being told to: it reads the cache directory itself,
+drops any entry that claims a weight file without holding it, and — only if a token is already in
+hand, and only once — fetches what is missing. A download that stopped is never deleted; it is
+offered to be finished, because those bytes are the expensive part. Nothing is moved or removed
+without being named on the status line.
+
+```bash
+animetext-studio --verify-weights               # read-only: what the disk actually holds
+animetext-studio --repair-weights               # same, then clean + fetch + finish a partial
+animetext-studio --no-weights-check             # launch without it
+```
+
+`--verify-weights` exits 0 when every variant has bytes a job can run on and 12
+(`MODEL_NOT_FOUND`) otherwise, so a CI job can gate on it without reading prose. Both flags name
+the failure class they found — no token, a token the repo refused, no network, a download that
+stopped, a file whose size contradicts the manifest — because "model not found" over a cache that
+claims otherwise is the message that started this.
+
+**Keep the weights out of the hub cache.** `paths.weights_local` points at a plain folder
+instead of the hub cache: `weights_local: "models-local"` puts each variant at
+`models-local/yolo12m_animetext/model.onnx` as a real file at full size — no blobs, no symlinks,
+nothing that can go stale behind its own metadata. Switching the setting fetches there from then
+on; it does not move what is already in the cache, and `weights_gate.migrate_to_local_dir` does
+that on request, reporting every file it touches.
+
 `--model-status` answers *what is on disk*; `--doctor` answers *whether this machine can run it*,
 and it is the one command to run before filing a bug — it names the two `dghs-imgutils` behaviours
 that make a healthy-looking install fail ([`docs/UPSTREAM.md`](docs/UPSTREAM.md)). It is read-only
@@ -423,6 +452,9 @@ animetext-studio [flags]            # default action: the GUI
 | `--models-dir PATH` | `<package>/models` | on-premises bundle |
 | `--offline` | off | never use the network; bundled/cached weights only |
 | `--model-status` | — | print the bundle report as JSON and exit |
+| `--verify-weights` | — | read the detection weights off the **disk** (not the hub's index), print the verdict and exit; 0 ready, 12 not — downloads nothing |
+| `--repair-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
+| `--no-weights-check` | off | skip the startup weights check when the GUI opens |
 | `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
 | `--dump-default-config` | — | print the built-in defaults and exit |
 | `--validate-config PATH` | — | validate a document, print `{valid, errors, warnings}`, exit 2 if invalid |
@@ -556,6 +588,7 @@ defaults, and `--verbose` lists what was defaulted — an old file is never a re
 | `paths.hf_cache_dir` | `null` | | `null` = HF default (`HF_HOME`) |
 | `paths.last_image_dir` / `paths.export_dir` | `null` | | remembered by the file dialogs |
 | `paths.models_dir` | `null` | | `null` = `$ANIMETEXT_MODELS_DIR` or `<package>/models` |
+| `paths.weights_local` | `""` | | keep fetched weights here instead of the hub cache; `""` = hub cache. Bare name = under the project root; nothing is moved automatically |
 | `paths.offline` | `false` | | sets `HF_HUB_OFFLINE` |
 | `hf.token_env` | `HF_TOKEN` | | which environment variable to read |
 
