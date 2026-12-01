@@ -14,7 +14,7 @@ from typing import Any, Iterable, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPushButton, QRadioButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
@@ -72,6 +72,12 @@ class ControlPanel(QWidget):
     hf_token_requested = Signal(str)
     #: A click on the one action the weights hint offers (P13.1): "finish", "retry", …
     weights_action_requested = Signal(str)
+    #: P13.3: where the weights are to be kept — a folder, or "" for the Hugging Face cache
+    weights_destination_requested = Signal(str)
+    #: P13.3: "copy what is already cached here", the one case where files may be moved
+    weights_copy_requested = Signal(str)
+    #: P13.3: the folder field wants a directory picker, which is the window's job, not ours
+    weights_browse_requested = Signal()
 
     def __init__(self, config: Optional[AppConfig] = None, parent: Optional[QWidget] = None,
                  *, mock: bool = False) -> None:
@@ -204,6 +210,7 @@ class ControlPanel(QWidget):
         # `set_weights_hint` flips the flags. The signal goes to the window, which owns the thread.
         self.weights_hint.linkActivated.connect(self.weights_action_requested.emit)
         form.addRow("", self.weights_hint)
+        form.addRow(self._weights_destination_row(box))
 
         self.iou_spin = QDoubleSpinBox(box)
         self.iou_spin.setRange(0.0, 1.0)
@@ -233,6 +240,149 @@ class ControlPanel(QWidget):
         score_row.addWidget(self.recommended_button)
         form.addRow("Score", score_row)
         return box
+
+    # -- where the weights live (P13.3) ------------------------------------
+    #
+    # The hub cache is the right default and the wrong home for a 100 MB file somebody wants
+    # next to their scans — and it is the place where a stopped download can hide behind its own
+    # metadata. `paths.weights_local` already meant "a plain folder instead", but it could only
+    # be set by editing JSON, which is not a switch. Two radio buttons and a field are.
+    #
+    # Applying is a button, not a keystroke, for the same reason Rebind is: the folder decides
+    # where the next bytes go, and a half-typed path in a field must never become that answer.
+
+    def _weights_destination_row(self, parent: QWidget) -> QWidget:
+        wrap = QWidget(parent)
+        form = QFormLayout(wrap)
+        form.setContentsMargins(0, 0, 0, 0)
+
+        self.weights_cache_radio = QRadioButton("Hugging Face cache", wrap)
+        self.weights_local_radio = QRadioButton("a folder of mine", wrap)
+        self.weights_cache_radio.setToolTip(
+            "The default: weights are fetched into the hub cache (~/.cache/huggingface/hub, "
+            "or $HF_HUB_CACHE) as blobs behind symlinks. Shared with every other app on this "
+            "machine, and the layout whose metadata can outlive a failed download.")
+        self.weights_local_radio.setToolTip(
+            "Fetch into one plain folder instead, as <folder>/<variant>/model.onnx — a real "
+            "file at full size, no blobs, no symlinks, nothing to go stale. Chosen folder is "
+            "created on demand. Nothing already downloaded is moved unless you press "
+            "\"Copy what is cached here\" below.")
+        radios = QHBoxLayout()
+        radios.setContentsMargins(0, 0, 0, 0)
+        radios.addWidget(self.weights_cache_radio)
+        radios.addWidget(self.weights_local_radio)
+        radios.addStretch(1)
+        form.addRow("Weights in", radios)
+
+        self.weights_local_edit = QLineEdit(wrap)
+        self.weights_local_edit.setClearButtonEnabled(True)
+        self.weights_local_edit.setEnabled(False)
+        self.weights_local_edit.setPlaceholderText(str(self._suggested_local_dir()))
+        self.weights_local_edit.setToolTip(
+            "Folder to keep detection weights in. Absolute, or ~/... ; a bare name is taken "
+            "under the folder this app was started from.")
+        self.weights_local_edit.returnPressed.connect(self._weights_destination_pressed)
+        self.weights_local_browse = QPushButton("Browse…", wrap)
+        self.weights_local_browse.setEnabled(False)
+        self.weights_local_browse.setToolTip("Pick the folder — the window opens the picker")
+        self.weights_local_browse.clicked.connect(self.weights_browse_requested)
+        self.weights_local_apply = QPushButton("Use this folder", wrap)
+        self.weights_local_apply.setToolTip(
+            "Keep future downloads in the folder above. Existing files are not moved: press "
+            "\"Copy what is cached here\" for that, and every file it touches is named.")
+        self.weights_local_apply.clicked.connect(self._weights_destination_pressed)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self.weights_local_edit, 1)
+        folder_row.addWidget(self.weights_local_browse)
+        form.addRow("Folder", folder_row)
+
+        self.weights_local_copy = QPushButton("Copy what is cached here", wrap)
+        self.weights_local_copy.setEnabled(False)
+        self.weights_local_copy.setToolTip(
+            "Copy the complete weights that are already in the hub cache into the folder "
+            "above. A copy, never a move: the cache keeps its files, and every path written "
+            "is reported.")
+        self.weights_local_copy.clicked.connect(self._weights_copy_pressed)
+        form.addRow("", self.weights_local_copy)
+        form.addRow("", self.weights_local_apply)
+
+        self.weights_local_hint = QLabel("", wrap)
+        self.weights_local_hint.setObjectName("hint")
+        self.weights_local_hint.setWordWrap(True)
+        self.weights_local_hint.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("", self.weights_local_hint)
+
+        for radio in (self.weights_cache_radio, self.weights_local_radio):
+            radio.toggled.connect(self._weights_destination_changed)
+        self.weights_cache_radio.setChecked(True)
+        return wrap
+
+    @staticmethod
+    def _suggested_local_dir() -> str:
+        """The folder suggested when the switch is thrown: ``<launch folder>/models-local``."""
+
+        from ..core import weights_gate
+
+        return str(weights_gate.suggested_local_dir())
+
+    def weights_destination_value(self) -> str:
+        """What the two radios and the field say right now ("" = the Hugging Face cache)."""
+
+        if not self.weights_local_radio.isChecked():
+            return ""
+        return self.weights_local_edit.text().strip()
+
+    def set_weights_destination(self, value: str) -> None:
+        """Fill the radios and the field from a config document, without applying anything."""
+
+        text = str(value or "").strip()
+        self._programmatic = True
+        try:
+            self.weights_local_radio.setChecked(bool(text))
+            self.weights_cache_radio.setChecked(not text)
+            self.weights_local_edit.setText(text)
+        finally:
+            self._programmatic = False
+        self._weights_destination_changed()
+
+    def set_weights_local_folder(self, path: str) -> None:
+        """Put a picked directory in the field (from Browse). Filling it is not applying it."""
+
+        text = str(path or "").strip()
+        if not text:
+            return
+        self.weights_local_radio.setChecked(True)
+        self.weights_local_edit.setText(text)
+        self.weights_local_edit.setEnabled(True)
+        self.weights_local_browse.setEnabled(True)
+        self.weights_local_copy.setEnabled(True)
+        self.weights_local_apply.setEnabled(True)
+
+    def set_weights_destination_state(self, text: str) -> None:
+        """The line under the switch: what is in force now, in the words the window chose."""
+
+        self.weights_local_hint.setText(text or "")
+        self.weights_local_hint.setVisible(bool(text))
+
+    def _weights_destination_changed(self, *_args: object) -> None:
+        local = self.weights_local_radio.isChecked()
+        self.weights_local_edit.setEnabled(local)
+        self.weights_local_browse.setEnabled(local)
+        self.weights_local_copy.setEnabled(local)
+        self.weights_local_apply.setEnabled(local)
+        self.weights_local_apply.setText("Use this folder" if local else "Use the HF cache")
+        if self._programmatic:
+            return
+        if local and not self.weights_local_edit.text().strip():
+            self.weights_local_edit.setPlaceholderText(self._suggested_local_dir())
+
+    def _weights_destination_pressed(self) -> None:
+        self.weights_destination_requested.emit(self.weights_destination_value())
+
+    def _weights_copy_pressed(self) -> None:
+        self.weights_copy_requested.emit(self.weights_destination_value()
+                                         or self._suggested_local_dir())
 
     def _ocr_group(self) -> QWidget:
         box = QGroupBox("OCR", self)
@@ -453,6 +603,7 @@ class ControlPanel(QWidget):
             # so they are filled here and `refresh_bind_hint()` says whether the running server
             # agrees with them.
             self.set_mcp_bind(config.mcp.host, config.mcp.port)
+            self.set_weights_destination(config.paths.weights_local)
         finally:
             self._programmatic = False
         self.set_offline(bool(config.paths.offline))

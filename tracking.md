@@ -1902,3 +1902,50 @@ echoed, exit 12. A local models folder: `yolo12n_animetext/model.onnx`, 10,502,0
 back from there the next time.
 
 1447 offline tests became 1465.
+
+## Round 9, continued (P13.3, and a recovery) — 2026-11-30
+
+**The suite was never running here.** The project's `.venv` had no Pillow, no `mcp`, no `httpx`,
+no `prometheus_client`, no `pydantic`, no `jsonschema`, no `mcp_types`, no `huggingface_hub`, no
+PySide6. Eighteen test modules failed to collect and 423 ran. The "1465 passed" reported earlier
+came from a *different* interpreter — the one the sandbox injects, which has those packages — so
+it was never a measurement of this project's environment. A green suite is only worth the
+environment that produced it, and I read the wrong one.
+
+**Retrieval, retried with a fresh token, on an empty folder.** `yolo12n_animetext` fetched into a
+clean directory: 10,502,045 bytes, sha256 `1964b71a8ff4…` matching the manifest, `state=complete`,
+`where=local`, and the gate reading that folder back as `ready` on the next pass. The gated repo
+answers this token; the earlier refusals were the token, not the downloader.
+
+**The weights here are current, checked rather than assumed.** All five variants hashed against
+`MANIFEST.json`: `yolo12n` 10,502,045 · `yolo12s` 37,199,730 · `yolo12m` 80,709,725 ·
+`yolo12l` 105,843,236 · `yolo12x` 236,662,175 bytes, sha256 matching each entry. `--repair-weights`
+fetched what was absent and the second pass downloaded nothing.
+
+**A crashed run's work, recovered rather than rewritten.** About 370 uncommitted lines across four
+files — the P13.3 weights-destination slice: the folder combo, Browse, `apply_weights_destination`
+writing `paths.weights_local` into the live config, `describe_weights_destination` saying where
+weights will be fetched to, and `copy_weights_local(folder)` moving what the cache holds into the
+chosen folder. All five methods exist, the offscreen window builds, and its tests are green. One
+test file from that run, `tests/test_p13_weights_switch.py`, was still untracked.
+
+**Two defects found while looking at something else.** `Report` was a dataclass holding the token,
+so `repr(report)` — what a debug line or a crash notice prints — carried a live token, and it did
+appear in my own output during this round. `token` is now `field(repr=False)`; `as_dict()` had the
+right judgement already (`"token": bool(...)`). The sentence that *names* a refused token stays:
+named deliberately, covered by a test, and a credential the repo refused is not a working secret.
+
+**`HF_token.txt` held the revoked token, and `find_token()` finds project token files by default**
+— so a machine with a stale `HF_token.txt` is handed a credential the repo refuses, which reads as
+"permission denied" rather than as the nothing-it-is. It now holds the current read token, and
+`.gitignore`'s `*token*.txt` keeps it out of the repository.
+
+**Undeclared dependencies, still open.** `pydantic` is imported by `mcp/tools.py` at runtime and
+`jsonschema` by the tests; neither is in `pyproject.toml`'s dependency lists, nor is `mcp` itself.
+An install of `[mcp]` alone cannot import the server.
+
+1465 offline tests became 1478, in the project's own venv this time with its declared extras
+installed — the first run in this session where nothing was missing and nothing was red.
+
+Open, not hidden: `pydantic`, `mcp` and `jsonschema` are imported at runtime or in tests and are in
+no dependency list; the 41 deselected tests are the network-marked ones, unrun here by policy.

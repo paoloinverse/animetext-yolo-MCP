@@ -46,7 +46,7 @@ def _weights_action(args, config, *, repair: bool) -> int:
         fetch=repair and not config.paths.offline,
         token=args.hf_token,
         finish_partial=repair,
-        local_dir=Path(local).expanduser() if local else None)
+        local_dir=weights_gate.resolve_local_dir(local))
     for line in weights_gate.screen_lines(report):
         print(line)
     for path in report.cleaned:

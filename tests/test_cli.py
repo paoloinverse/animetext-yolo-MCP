@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from animetext_studio import __version__
 from animetext_studio.__main__ import main
 from animetext_studio.core.config import AppConfig, load_config_file, save_config_file
 from animetext_studio.core.types import EXIT_CODES, ErrorCode
@@ -25,7 +26,7 @@ class TestParser:
         with pytest.raises(SystemExit) as ei:
             main(["--version"])
         assert ei.value.code == 0
-        assert "animetext-studio 0.2.1" in capsys.readouterr().out
+        assert f"animetext-studio {__version__}" in capsys.readouterr().out  # not a literal: bumps with the release
 
     @pytest.mark.parametrize("argv", [
         ["--iou", "1.5"], ["--score", "-0.2"], ["--mcp-port", "70000"],

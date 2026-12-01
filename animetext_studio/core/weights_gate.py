@@ -142,7 +142,16 @@ def _plain_file_state(path: Path, *, min_bytes: int | None,
 
 
 def _filename_for(variant: str, filename: str | None = None) -> str:
-    return filename if filename is not None else f"{variant}/{MODEL_FILE}"
+    """``<variant>/<file>`` -- the path the repo actually publishes its files at.
+
+    Every file of a variant, the sidecars included, lives inside the variant's directory
+    (``yolo12l_animetext/threshold.json``); the repository root holds a README and nothing
+    else. Handing this a bare name and getting it back unqualified was enough to make the
+    migration report a full cache as empty, because it went looking for a ``model.onnx`` that
+    was never at the root of anything.
+    """
+
+    return f"{variant}/{filename or MODEL_FILE}"
 
 
 def expected_sizes(variants: Sequence[str] | None, store: Any = None,
@@ -231,7 +240,9 @@ class Report:
     files: list[FileVerdict] = field(default_factory=list)
     states: dict[str, str] = field(default_factory=dict)
     repo_id: str = REPO_ID
-    token: str | None = None
+    # ``repr=False`` is not decoration: a Report reaches the log, and a debug line or a
+    # crash notice that formats it would otherwise print a live token.
+    token: str | None = field(default=None, repr=False)
     token_source: str | None = None
     offline: bool = False
     attempted: list[str] = field(default_factory=list)
@@ -391,6 +402,42 @@ def verify_token(token: str | None, *, repo_id: str = REPO_ID) -> dict[str, Any]
 
 
 # --------------------------------------------------------------------------- the gate
+
+
+# --------------------------------------------------------------------- P13.3 destination
+
+#: The folder name suggested when the GUI switch is thrown and the field left blank.
+LOCAL_DIR_NAME = "models-local"
+
+
+def project_root() -> Path:
+    """The folder holding the ``animetext_studio`` package -- what a bare path means here."""
+
+    return Path(__file__).resolve().parents[2]
+
+
+def suggested_local_dir() -> Path:
+    """``<project root>/models-local``: the folder offered by the GUI switch."""
+
+    return project_root() / LOCAL_DIR_NAME
+
+
+def resolve_local_dir(value: Path | str | None) -> Path | None:
+    """The directory ``paths.weights_local`` means, or ``None`` for the hub cache.
+
+    The config documents a bare name as living under the project root, which is what this does:
+    ``Path("models-local")`` alone resolves against whatever directory the process happened to
+    be started in, so the same config file would mean a different folder in a terminal from the
+    one it means in a double-click. ``~`` is expanded; an absolute path is taken as given.
+    """
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = project_root() / path
+    return path
 
 
 def _bundle_file(store: Any, variant: str, filename: str) -> Path | None:

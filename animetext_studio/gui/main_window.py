@@ -52,6 +52,15 @@ def _is_image_path(path: Union[str, Path]) -> bool:
     return Path(str(path)).suffix.lower() in IMAGE_SUFFIXES
 
 
+def _weight_name(path: object, folder: object) -> str:
+    """A copied file's name beside the folder it went into, for one line of report."""
+
+    try:
+        return str(Path(str(path)).relative_to(Path(str(folder))))
+    except (ValueError, TypeError, RuntimeError):
+        return str(path)
+
+
 class MainWindow(QMainWindow):
     """Interactive shell: pick an image, press Generate, watch the job."""
 
@@ -60,6 +69,9 @@ class MainWindow(QMainWindow):
     #: reports through this and the window repaints on its own thread (P9.2).
     model_list_ready = Signal(list, str)
 
+    #: A copy into a local models folder (P13.3) also runs off the UI thread and reports back
+    #: through this: tens of megabytes of copying is exactly the work a window must not do.
+    weights_copy_ready = Signal(object)
     #: The weights check (:mod:`animetext_studio.core.weights_gate`) runs on its own thread
     #: and reports through this: a fetch of tens of megabytes must never look like a frozen
     #: window, and a thread that touches a widget is the bug pattern P9.2 named (P13.1).
@@ -119,6 +131,7 @@ class MainWindow(QMainWindow):
         # its own thread, and the window is the only thing that knows which widgets exist.
         self.model_list_ready.connect(self.on_model_list)
         self.weights_check_ready.connect(self._on_weights_check)
+        self.weights_copy_ready.connect(self._on_weights_copy)
 
         QShortcut(QKeySequence("Ctrl+V"), self, activated=self.paste_from_clipboard)
         self.panel.set_models(self._startup_catalog(), offline=bool(self._config.paths.offline))
@@ -235,6 +248,7 @@ class MainWindow(QMainWindow):
             return
         here = str(status.get("models_dir") or store.root)
         have = list(status.get("detection_bundled") or [])
+        self.refresh_weights_destination()
         if have:
             self.panel.set_weights_hint(f"{len(have)} detection variant(s) on disk: {here}")
             return
@@ -244,10 +258,12 @@ class MainWindow(QMainWindow):
                 f"[!] offline, and no weights in {here} — nothing can run. "
                 "Run: python scripts/fetch_models.py")
             return
-        self.panel.set_weights_hint(
-            f"[!] no weights in {here} yet — they are fetched into the Hugging Face cache "
-            f"({cache}) as needed. To keep them in the project instead: "
-            "python scripts/fetch_models.py")
+        local = weights_gate.resolve_local_dir(self._config.paths.weights_local)
+        keep = (f"they will be kept in {local}" if local is not None else
+                f"they are fetched into the Hugging Face cache ({cache}) as needed. To keep "
+                "them somewhere you choose instead: the switch above, or "
+                "python scripts/fetch_models.py")
+        self.panel.set_weights_hint(f"[!] no weights in {here} yet — {keep}")
 
     def refresh_model_list(self) -> None:
         """Ask the repo for its variants again — a user action, never a startup one (P9.2).
@@ -329,6 +345,11 @@ class MainWindow(QMainWindow):
         # most likely being typed *because* the weights were refused (P13.1).
         self.panel.hf_token_requested.connect(self._weights_token_offered)
         self.panel.weights_action_requested.connect(self._on_weights_action)
+        # P13.3: the same switch the config key always described, now on screen. Applying it
+        # decides where the NEXT bytes go; it never rearranges what is already here.
+        self.panel.weights_destination_requested.connect(self.apply_weights_destination)
+        self.panel.weights_copy_requested.connect(self.copy_weights_local)
+        self.panel.weights_browse_requested.connect(self.pick_weights_folder)
         row.addWidget(self.panel)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical, body)
@@ -702,7 +723,7 @@ class MainWindow(QMainWindow):
                     fetch=not cfg.paths.offline,
                     token=token,
                     finish_partial=finish_partial,
-                    local_dir=Path(local).expanduser() if local else None)
+                    local_dir=weights_gate.resolve_local_dir(local))
             except Exception as exc:                                # noqa: BLE001
                 report = exc            # carried to the UI thread, never raised into a widget
             self.weights_check_ready.emit(report)
@@ -741,6 +762,10 @@ class MainWindow(QMainWindow):
         # sentence the operator has to read, remember and type somewhere else (P13.1).
         self.panel.set_weights_hint(f"[!] {(lines[-1] if len(lines) > 1 else lines[0])[:400]}",
                                     weights_gate.gui_action_for(report))
+        # The line under the switch counts what is in the folder, and a fetch may have just
+        # put something there. It is a separate label, so it can be true without nudging the
+        # sentence above it out of the way.
+        self.panel.set_weights_destination_state(self.describe_weights_destination())
 
     def _on_weights_action(self, key: str) -> None:
         """The offer under the model list was clicked (P13.1)."""
@@ -754,6 +779,147 @@ class MainWindow(QMainWindow):
                       "\u2014 grant the access request on the model page too, then press "
                       "Use token")
             self.panel.focus_hf_token()
+
+    # -- where the weights are kept (P13.3) ----------------------------------
+
+    def describe_weights_destination(self) -> str:
+        """One line on the folder in force, for the line under the switch."""
+
+        dest = weights_gate.resolve_local_dir(self._config.paths.weights_local)
+        if dest is None:
+            return (f"weights are fetched into the Hugging Face cache "
+                    f"({weights_gate.hf_cache.cache_root(self._config.paths.hf_cache_dir)}); "
+                    "switch to a folder to keep them somewhere you can see")
+        have = 0
+        try:
+            have = sum(1 for p in dest.rglob("model.onnx") if p.is_file())
+        except OSError:
+            have = 0
+        return (f"weights are kept in {dest} \u2014 {have} variant(s) there; "
+                "new downloads land there too")
+
+    def refresh_weights_destination(self) -> None:
+        """Keep the line under the switch in step with the config (P13.3)."""
+
+        self.panel.set_weights_destination(self._config.paths.weights_local)
+        self.panel.set_weights_destination_state(self.describe_weights_destination())
+
+    def apply_weights_destination(self, folder: str) -> bool:
+        """Move the destination of future fetches: the hub cache, or one plain folder (P13.3).
+
+        This is the switch the operator asked for, and its one job is to decide where the *next*
+        bytes are written. Nothing already downloaded moves, because a silently rearranged cache
+        is the failure this whole round was written to avoid (D112); copying what is already
+        there is the separate, explicit button underneath.
+
+        The value goes into the live config — where the gate, `--verify-weights` and the MCP
+        doors all read it — and is reported as not yet written to a file, because this app
+        persists a config when Export is pressed and not before.
+        """
+
+        dest = weights_gate.resolve_local_dir(folder)
+        key = "" if dest is None else str(dest)
+        if key == str(self._config.paths.weights_local or "").strip():
+            where = key or str(weights_gate.hf_cache.cache_root(self._config.paths.hf_cache_dir))
+            self._say(f"weights already go to {where}")
+            self.refresh_weights_destination()
+            return True
+        if dest is not None:
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                self._on_failed(StudioError(
+                    ErrorCode.INVALID_CONFIG,
+                    f"That folder cannot be used for weights: {exc}",
+                    {"hint": "pick a directory you can write to \u2014 the folder is created "
+                             "if it does not exist, so a permissions problem is fatal"}))
+                self.refresh_weights_destination()
+                return False
+
+        self._config.paths.weights_local = key
+        self.refresh_weights_destination()
+        if dest is None:
+            self._say("weights will be fetched into the Hugging Face cache \u2014 nothing that "
+                      "is already in a folder was touched; press Export\u2026 to keep this")
+        else:
+            self._say(f"weights will be fetched into {dest} as <variant>/model.onnx \u2014 "
+                      "nothing was moved from the cache; press \"Copy what is cached here\" "
+                      "for that, or Export\u2026 to keep this setting")
+        # The verdict on screen has to be the verdict of the new place, not of the old one.
+        self.start_weights_check()
+        return True
+
+    def pick_weights_folder(self) -> str:
+        """Open the directory picker (the window owns dialogs, never the panel) and fill the field."""
+
+        start = weights_gate.resolve_local_dir(self._config.paths.weights_local)
+        initial = str(start) if start else str(weights_gate.suggested_local_dir())
+        chosen = QFileDialog.getExistingDirectory(self, "Where should the weights live?",
+                                                  initial)
+        if not chosen:
+            self._say("no folder chosen \u2014 the destination is unchanged until you press "
+                      "\"Use this folder\"")
+            return ""
+        self.panel.set_weights_local_folder(chosen)
+        self._say(f"weights would be kept in {chosen} \u2014 press \"Use this folder\" to "
+                  "apply it")
+        return chosen
+
+    def copy_weights_local(self, folder: str) -> bool:
+        """Copy the complete weights out of the hub cache into a folder, and say every path (P13.3).
+
+        A copy, never a move: `remove_source` is not reachable from the GUI, so the cache keeps
+        its files and the user can undo the whole thing by deleting a folder they made (D112,
+        D113). The work runs on a worker thread \u2014 it is tens of megabytes \u2014 and every
+        file it touches is named on the way back (D114).
+        """
+
+        dest = weights_gate.resolve_local_dir(folder)
+        if dest is None:
+            self._say("nowhere to copy to: switch to a folder first")
+            return False
+        if getattr(self, "_weights_copying", False):
+            return False
+        self._weights_copying = True
+        #: The handler names the folder the bytes went into, which is the one pressed here --
+        #: not whatever `paths.weights_local` happens to say, because copying does not apply it.
+        self._weights_copy_dest = dest
+        cfg = self._config
+        variant = str(cfg.detection.model or "").strip()
+        self._say(f"copying what the cache holds into {dest}\u2026")
+
+        def work() -> None:
+            try:
+                out: object = weights_gate.migrate_to_local_dir(
+                    cfg.paths.hf_cache_dir, dest,
+                    [variant] if variant else None, apply=True)
+            except Exception as exc:                                # noqa: BLE001
+                out = exc
+            self.weights_copy_ready.emit(out)
+
+        threading.Thread(target=work, name="weights-copy", daemon=True).start()
+        return True
+
+    def _on_weights_copy(self, out: object) -> None:
+        """The copy finished: name every file written, then let the gate re-read the disk."""
+
+        self._weights_copying = False
+        if not isinstance(out, weights_gate.Migration):
+            detail = (f"{type(out).__name__}: {out}" if isinstance(out, BaseException)
+                      else str(out))
+            self._say(f"[!] could not copy the weights \u2014 {detail[:180]}")
+            return
+        into = getattr(self, "_weights_copy_dest", None) \
+            or weights_gate.resolve_local_dir(self._config.paths.weights_local)
+        # The names come before the folder they landed in, because a status line has a length and
+        # the folder is already on the line above it: what must survive the cut is which files.
+        names = ", ".join(_weight_name(dst, into) for _src, dst in out.moved) or "nothing"
+        note = f"copied {len(out.moved)} file(s) into {into}: {names}"
+        if out.skipped:
+            note += f" \u2014 {len(out.skipped)} left in the cache"
+        self._say((note + " \u2014 the cache keeps its copies")[:500])
+        self.panel.set_weights_destination_state(self.describe_weights_destination())
+        self.start_weights_check()
 
     def _set_busy(self, busy: bool) -> None:
         self.panel.set_busy(busy)

@@ -83,3 +83,6 @@ research/
 tmp_*.txt
 tmpb_*/
 p8t.txt
+
+# local backup copies kept on purpose during P13; not repository content
+p13-backup-*/
