@@ -5,7 +5,7 @@ a PySide6 window a human can watch, a headless CLI that prints one JSON document
 server an agent can drive. Every door moves the *same* state; nothing forks.
 
 **Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP> · **Release:**
-[`v0.2.2`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.2)
+[`v0.2.3`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.3)
 
 A clone carries **no model weights and no scans** — `python scripts/fetch_models.py` builds
 the bundle, and `animetext-studio --doctor` then says whether this machine can run it.
@@ -44,8 +44,10 @@ Two properties hold everywhere:
 
 ## Install
 
-**Python 3.10 – 3.13.** Detection does not load on 3.14 yet — the reason and the workaround are
-under [Troubleshooting](#troubleshooting).
+**Python 3.10 – 3.14.** On 3.14 one `dghs-imgutils` helper needs replacing — it reads a
+model's label metadata with `ast.Str`, which 3.14 removed — and the app substitutes a working
+one as it loads the detector, so detection runs. [`--doctor`](#cli-reference) says
+which case you are in; [Troubleshooting](#troubleshooting) has the detail.
 
 ### Create a virtual environment first (recommended)
 
@@ -428,7 +430,7 @@ animetext-studio [flags]            # default action: the GUI
 | Flag | Default | Meaning |
 |---|---|---|
 | `--help` | — | this table, in the terminal, exit 0 |
-| `--version` | — | `animetext-studio 0.2.2` — the app version, which is also the MCP `serverInfo.version` |
+| `--version` | — | `animetext-studio 0.2.3` — the app version, which is also the MCP `serverInfo.version` |
 | `--config PATH` | — | load a config document (CLI flags still win) |
 | `--image PATH` | — | page to load at startup |
 | `--model NAME` | `yolo12m_animetext` | detection variant |
@@ -708,7 +710,7 @@ upstream behaviour, drafted as issues in [`docs/UPSTREAM.md`](docs/UPSTREAM.md).
 | `MODEL_NOT_FOUND` (exit 12) | that variant is not in the bundle | `python scripts/fetch_models.py --variants NAME`, or pick a bundled one from `--model-status` |
 | `ENGINE_LOAD_FAILED` (exit 8) naming a bundled file, with `expected` and `got` in its details | the file **is** there and is not the bytes `MANIFEST.json` recorded — a half-copy, a hand-placed LFS pointer, a bad merge | `python scripts/fetch_models.py --verify`, then `--variants NAME` to re-vendor that one file. Absent and unusable are different faults and are answered differently: the hash is only checked once a load has already failed, and offline the message says it did not retry (online it retried once, and says that too) |
 | `ENGINE_LOAD_FAILED: OCR backend is incomplete` | the `[ocr]` extra is missing | `pip install -e ".[ocr]"` (or run `--mock` to work without torch) |
-| detection dies on Python 3.14 with `AttributeError: module 'ast' has no attribute 'Str'` | `dghs-imgutils` 0.19 evaluates label metadata with the `ast.Str`/`ast.Num` aliases removed in 3.14 | run the detection stage on Python ≤ 3.13 (`--doctor` says so before you load a page); issue drafted in [`docs/UPSTREAM.md`](docs/UPSTREAM.md#2) |
+| detection dies on Python 3.14 with `AttributeError: module 'ast' has no attribute 'Str'` | `dghs-imgutils` 0.19 evaluates label metadata with the `ast.Str`/`ast.Num` aliases removed in 3.14 | the app detects this at engine load and substitutes a parser that works on 3.14, so nothing is needed from you — `--doctor` reports the repair as a note; it goes away when [`dghs-imgutils`](docs/UPSTREAM.md#2) ships its own fix (PR #178) |
 | numpy got downgraded to 1.x and torch broke | `dghs-imgutils` pins `numpy<2` | reinstall numpy, then `pip install --no-deps dghs-imgutils` (see [Install](#install)) |
 | A wall of `Collecting onnxruntime` on first import | imgutils installs a missing ONNX provider *at import time* via pip | install `onnxruntime` (or `onnxruntime-gpu`) yourself, up front; issue drafted in [`docs/UPSTREAM.md`](docs/UPSTREAM.md#1) |
 | `torch not built for this GPU` / `no kernel image available` | the wheel predates the card | Blackwell (RTX 50xx, sm_120): `pip install torch --index-url https://download.pytorch.org/whl/cu128` |

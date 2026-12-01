@@ -5,7 +5,7 @@ Anime/manga text-block detection (deepghs/AnimeText_yolo) + crop-level OCR
 remote-control server. See PLAN.md for the architecture and part breakdown.
 """
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 APP_NAME = "animetext-studio"
 
 from .core.types import ErrorCode, StudioError  # noqa: E402

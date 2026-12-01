@@ -1949,3 +1949,54 @@ installed — the first run in this session where nothing was missing and nothin
 
 Open, not hidden: `pydantic`, `mcp` and `jsonschema` are imported at runtime or in tests and are in
 no dependency list; the 41 deselected tests are the network-marked ones, unrun here by policy.
+
+## Round 9, closed (v0.2.2) → v0.2.3: the detection failure was Python 3.14 all along
+
+Pushed as `39b69db` with tag `v0.2.2`. Live report from the operator afterwards: weights
+verified `1 of 1 ready`, the missing-weights notice cleared itself once a working token was
+pasted in (it had been a real state change — the fetch needed that token), and clicking Generate
+died with `ENGINE_LOAD_FAILED: ... AttributeError: module 'ast' has no attribute 'Str'`.
+
+**The cause was in `imgutils/generic/yolo.py:468`:** `isinstance(key, (ast.Str, ast.Num))` while
+parsing the class-names dict in the model's metadata, with one call site at line 612 inside the
+model-open path — so any model carrying names metadata fails at session open. `ast.Str` and
+`ast.Num` were removed in 3.14. This sandbox is 3.13, where the names still resolve through
+`ast.__getattr__` with a DeprecationWarning saying *"will be removed in Python 3.14"*: that is
+why every test here passed while the operator's machine could not detect at all. The README had
+filed this as "detection does not load on 3.14" and told people to go to 3.13; `docs/UPSTREAM.md`
+records that upstream PR #178 already fixes it.
+
+**The fix, at our layer:** `engines/detection.py` now asks the installed helper to parse one
+trivial dict. If it answers, nothing is touched (on 3.13 it is left alone — `repaired is False`).
+If it raises `AttributeError`, a working equivalent — `ast.literal_eval` with literals-only
+validation, the guarantee the upstream docstring promises — replaces it in that module, which is
+where the model-open path looks it up. No version check: the probe is the question. The outcome
+is recorded in `names_parser_repaired()` rather than left as a silent monkeypatch, and
+`_yolo_module()` reads `sys.modules` first so a minimal install (D16, no pandas/clip/timm) can
+still be repaired.
+
+**Proved by reproducing the exact fault, not by arguing from the traceback.** A harness hands
+`imgutils` an `ast` with the deprecated names *and the `__getattr__` that serves them* removed —
+the first attempt left that hook in place and passed for the wrong reason, which is worth
+recording as much as the fix. With the hook gone: upstream parser raises
+`module 'ast' has no attribute 'Str'` (the operator's line, verbatim); the engine repairs it
+during `detect()` with nothing called by hand; detection returns 5 boxes on a real 1078×1500 scan
+with the real 80 MB `yolo12m` model. First real inference in this session — the suite had been
+running fakes and a synthetic bundle throughout.
+
+**Doctor corrected, because it was now lying:** 3.14 was `FAIL` with "run detection on ≤ 3.13".
+It is `WARN` now, naming the upstream cause and the substitution, with no exit code — a warning
+the app works around must not read as a broken machine. Four doctor tests asserted the old
+behaviour and were updated to the new truth, including one asserting 3.14 no longer makes the
+report unusable. README's install line reads 3.10 – 3.14 with the repair named; the
+troubleshooting row points at the automatic fix instead of a downgrade.
+
+**One thing the guard caught that I shipped:** `tests/test_p13_weights_switch.py`, committed last
+round from the crashed run's wreckage, asserted against a literal home-directory path rooted at
+`/home`. The
+packaging test `test_no_tracked_text_carries_a_machine_path` caught it; it now points `HOME` at a
+temporary directory and asserts the same thing. Also caught in passing: a stray `docs/mcp.md`
+(JSON catalog) created beside the tracked `docs/MCP.md` — Linux is case-sensitive and did not
+object.
+
+1478 became 1493 passing, 0 failing. `v0.2.3` is the release for the operator's 3.14 machine.

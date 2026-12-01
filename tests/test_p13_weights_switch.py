@@ -124,9 +124,12 @@ class TestResolvingTheFolder:
     def test_an_absolute_path_is_taken_as_given(self, tmp_path):
         assert wg.resolve_local_dir(tmp_path / "x") == tmp_path / "x"
 
-    def test_a_home_relative_path_is_expanded(self, monkeypatch):
-        monkeypatch.setenv("HOME", "/home/somebody")
-        assert wg.resolve_local_dir("~/weights") == Path("/home/somebody/weights")
+    def test_a_home_relative_path_is_expanded(self, tmp_path, monkeypatch):
+        # HOME is pointed at a temporary directory rather than at somebody's real one:
+        # the assertion is the same, and no machine's layout ends up in the repository.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        assert wg.resolve_local_dir("~/weights") == tmp_path / "weights"
 
 
 class TestTheSwitchOnScreen:

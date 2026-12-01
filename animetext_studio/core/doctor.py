@@ -358,14 +358,18 @@ def check_python(ctx: Context) -> list[Finding]:
                         f"run the app on Python {_vtext(PYTHON_FLOOR)} or newer",
                         ErrorCode.ENGINE_LOAD_FAILED, {"version": text})]
     if version >= IMGUTILS_PYTHON_CEILING:
-        # Detection only: the app, the GUI and the OCR stage are fine on 3.14.
-        severity = FAIL if ctx.needs_engines() else SKIP
-        return [Finding("python", severity,
-                        f"Python {text}: dghs-imgutils cannot import on 3.14+ — it evaluates "
-                        f"label metadata with ast.Str/ast.Num ({UPSTREAM_AST})",
-                        f"run detection on Python <= 3.13; issue drafted in {UPSTREAM_DOC}",
-                        None if severity == SKIP else ErrorCode.ENGINE_LOAD_FAILED,
-                        {"version": text, "upstream": UPSTREAM_AST})]
+        # A warning, not a failure, and no longer a stop: the one thing that broke
+        # detection here was imgutils evaluating label metadata with ast.Str/ast.Num, and
+        # the detection engine now repairs that helper at load (engines/detection.py).
+        # It stays a warning because the repair reads as an AttributeError on a private
+        # helper — sound while upstream ships it this way, and PR #178 will retire it.
+        return [Finding("python", WARN,
+                        f"Python {text}: dghs-imgutils 0.19 evaluates "
+                        f"label metadata with ast.Str/ast.Num, removed here ({UPSTREAM_AST}); "
+                        f"the detection engine substitutes a working parser when it loads",
+                        f"nothing to do for now; the upstream fix is in {UPSTREAM_DOC} "
+                        f"(the repair disappears when imgutils parses its own metadata again)",
+                        None, {"version": text, "upstream": UPSTREAM_AST})]
     return [Finding("python", OK, f"Python {text} "
                     f"(floor {_vtext(PYTHON_FLOOR)}, detection ceiling < "
                     f"{_vtext(IMGUTILS_PYTHON_CEILING)})", data={"version": text})]

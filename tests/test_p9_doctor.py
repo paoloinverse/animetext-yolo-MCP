@@ -225,27 +225,36 @@ class TestTheDoctorNeverDoesTheThingItIsDiagnosing:
 class TestPython:
     @pytest.mark.parametrize("version,want", [
         ((3, 9, 18), FAIL), ((3, 10, 0), OK), ((3, 12, 7), OK), ((3, 13, 0), OK),
-        ((3, 14, 0), FAIL), ((3, 15, 1), FAIL),
+        # 3.14 is a warning now: the ast.Str breakage is repaired when the detection
+        # engine loads, so it is something to know about, not a reason the app won't run.
+        ((3, 14, 0), WARN), ((3, 15, 1), WARN),
     ])
     def test_the_floor_and_the_imgutils_ceiling(self, version, want):
         report = run_doctor(AppConfig.default(),
                             probes=probes(python_version=lambda: version))
         assert find(report, "python").severity == want, find(report, "python").detail
 
-    def test_3_14_names_the_upstream_cause_and_the_draft(self):
+    def test_3_14_names_the_upstream_cause_and_the_repair(self):
         finding = find(run_doctor(AppConfig.default(),
                                   probes=probes(python_version=lambda: (3, 14, 0))),
                        "python")
         assert "ast.Str" in finding.detail
         assert UPSTREAM_AST in finding.detail
+        assert "substitutes a working parser" in finding.detail
         assert "docs/UPSTREAM.md" in finding.hint
-        assert finding.code is ErrorCode.ENGINE_LOAD_FAILED
+        # No code: a warning the app works around must not read as a failing machine.
+        assert finding.code is None
+
+    def test_3_14_does_not_make_the_report_unusable(self):
+        report = run_doctor(AppConfig.default(),
+                            probes=healthy(python_version=lambda: (3, 14, 0)))
+        assert report.ok, [f.render() for f in report.findings if f.severity == FAIL]
 
     def test_under_mock_a_modern_python_does_not_block(self):
         """The fakes need no backend, so 3.14 is a note, not a wall."""
         report = run_doctor(AppConfig.default(), mock=True,
                             probes=healthy(python_version=lambda: (3, 14, 0)))
-        assert find(report, "python").severity == SKIP
+        assert find(report, "python").severity in (WARN, SKIP)
         assert report.ok
 
 

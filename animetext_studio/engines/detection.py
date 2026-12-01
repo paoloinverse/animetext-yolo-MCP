@@ -127,6 +127,93 @@ def configure_hf_cache_dir(cache_dir: Optional[str]) -> None:
 # Lazy import seams (monkeypatched in unit tests)
 # ---------------------------------------------------------------------------
 
+# imgutils 0.19 parses the class-names dict embedded in a model's metadata with
+# `isinstance(node, (ast.Str, ast.Num))`. Both were removed from `ast` in Python 3.12,
+# so opening any model that carries names metadata — every AnimeText yolo does — dies at
+# session open with `AttributeError: module 'ast' has no attribute 'Str'`. It is not an
+# import-time failure, so a version check would be a guess about someone else's code;
+# the repair below asks the installed function to parse one trivial dict and, if it
+# cannot, swaps in the equivalent that works. Drop it when the pinned imgutils parses
+# its own metadata again.
+_NAMES_PARSER_REPAIRED: "bool | None" = None
+
+
+def _names_from_metadata(names_str: Any) -> dict:
+    """Read a model's embedded class-names dict, as upstream means to.
+
+    Only literals are evaluated, and anything but string/number keys and values is
+    refused — the same guarantee the upstream docstring promises.
+    """
+    import ast
+
+    try:
+        parsed = ast.literal_eval(str(names_str))
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError) as exc:
+        raise RuntimeError(f"Invalid names metadata: {names_str!r}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Invalid names metadata: {names_str!r}")
+    out: dict = {}
+    for key, value in parsed.items():
+        if not isinstance(key, (str, int)) or not isinstance(value, (str, int)):
+            raise RuntimeError(f"Invalid names entry: {key!r}: {value!r}")
+        out[key] = value
+    return out
+
+
+def _yolo_module():
+    """The imgutils yolo module, or None.
+
+    Read from `sys.modules` first: `import imgutils.generic.yolo` runs the package's
+    eager `__init__`, which pulls in clip/timm/pandas and fails on a minimal install —
+    the very case D16 exists for. By the time this is called the engine has imported the
+    module it needs, so it is already here.
+    """
+    mod = sys.modules.get("imgutils.generic.yolo")
+    if mod is not None:
+        return mod
+    try:
+        import imgutils.generic.yolo as yolo_mod
+        return yolo_mod
+    except Exception:
+        return None
+
+
+def _repair_names_parser(yolo_module: Any = None) -> bool:
+    """Give the installed imgutils a names parser that runs, if it has not got one.
+
+    The model-open path looks the helper up by name in its own module, so replacing it
+    there fixes that path and ours together. The outcome is recorded for the status line
+    and the doctor, because a silent monkeypatch is the kind of thing a reader deserves
+    to be told about. `yolo_module` is a seam for the tests.
+    """
+    global _NAMES_PARSER_REPAIRED
+    mod = yolo_module if yolo_module is not None else _yolo_module()
+    if mod is None:
+        # No imgutils on this interpreter (the [detect] extra is optional), so there is
+        # nothing to repair — not a fault, and not something to claim either.
+        _NAMES_PARSER_REPAIRED = None
+        return False
+    upstream = getattr(mod, "_safe_eval_names_str", None)
+    if upstream is None:  # pragma: no cover - future imgutils may drop the helper
+        _NAMES_PARSER_REPAIRED = False
+        return False
+    try:
+        upstream("{0: 'a'}")
+        repaired = False
+    except AttributeError:
+        mod._safe_eval_names_str = _names_from_metadata
+        repaired = True
+    except Exception:  # a different fault is not ours to paper over
+        repaired = False
+    _NAMES_PARSER_REPAIRED = repaired
+    return repaired
+
+
+def names_parser_repaired() -> "bool | None":
+    """Whether the installed imgutils needed this repair (None: not yet determined)."""
+    return _NAMES_PARSER_REPAIRED
+
+
 def _import_yolo_model():
     """Import YOLOModel lazily; tolerate broken optional siblings of the subpackage.
 
@@ -137,10 +224,12 @@ def _import_yolo_model():
     """
     try:
         from imgutils.generic import YOLOModel
+        _repair_names_parser()
         return YOLOModel
     except ImportError as exc_pkg:
         try:
             from imgutils.generic.yolo import YOLOModel
+            _repair_names_parser()
             return YOLOModel
         except ImportError:
             raise StudioError(
