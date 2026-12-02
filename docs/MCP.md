@@ -355,8 +355,8 @@ A real session, captured by `scripts/mcp_http_transcript.py` against a live serv
 <-- header mcp-session-id: 2ae856a7b5c74d7caa0f77ed185e9606
 <-- 200 text/event-stream
 <-- {"jsonrpc":"2.0","id":1,"result":{"capabilities":{...},"protocolVersion":"2025-06-18",
-     "serverInfo":{"name":"animetext-studio","version":"0.2.3"},
-     "instructions":"animetext-studio 0.2.3: anime/manga text-block detection ... "}}
+     "serverInfo":{"name":"animetext-studio","version":"0.2.4"},
+     "instructions":"animetext-studio 0.2.4: anime/manga text-block detection ... "}}
 
 --> {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
 --> header Mcp-Session-Id: 2ae856a7b5c74d7caa0f77ed185e9606
