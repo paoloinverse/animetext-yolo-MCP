@@ -21,6 +21,25 @@ unsloth-tmp/
 out/
 *.log
 
+# --- one-off diagnostic scripts at the repository root --------------------
+# Live debugging leaves these behind ("probe the device", "compare the fetch"). They are
+# notes to ourselves, not deliverables: the app's real checks live in tests/, and a probe
+# that proved a fix belongs in a test or in tracking.md, never in the published tree.
+# Prefer putting new ones in scratch/; the explicit names below are the ones already here.
+scratch/
+/probe_*.py
+/check_fetch.py
+/check_retrieval.py
+/cmp_*.py
+/_cmp.py
+/e2e_yolo.py
+/gui_check.py
+/sim314*.py
+/try_fetch.py
+/launch_tools.txt
+/msg.txt
+/tree.json
+
 # --- runtime state written by the app ------------------------------------
 *.settings.json
 config.local.json

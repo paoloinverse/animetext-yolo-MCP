@@ -188,6 +188,41 @@ class HfConfig:
     token_env: str = "HF_TOKEN"
 
 
+#: What to do when the target file already exists (see `ResultsConfig.overwrite`).
+RESULTS_OVERWRITE: tuple[str, ...] = ("ours", "always", "never")
+
+
+@dataclass
+class ResultsConfig:
+    """Where a finished analysis goes, and what happens when a file is already there (P15).
+
+    A result belongs to its page. The window keeps every page's result for the session, and
+    these settings decide what the *disk* copy looks like: the same document the CLI and MCP
+    publish, named and placed the way this operator wants it, and read back when the page is
+    clicked again.
+    """
+
+    #: Commit every finished run without being asked. Off means the store is memory-only
+    #: until Save all or the JSON pane's Save says otherwise.
+    autosave: bool = True
+    #: "subdir" (one folder inside the page's folder - the default, because it leaves a
+    #: folder of scans as it found it), "beside" (next to each page), or a directory of your
+    #: own - relative to the project root, ~/ accepted.
+    save_dir: str = "subdir"
+    #: The folder save_dir=subdir creates.
+    subdir_name: str = "animetext"
+    #: The file name, from {stem} {name} {timestamp} {model}. Prefix and suffix are just
+    #: text around {stem}: draft_{stem}_ocr works as written.
+    filename_format: str = "{stem}"
+    #: ours (the default) replaces a result we wrote for this same page and files a
+    #: collision aside instead of overwriting it; always replaces whatever is there; never
+    #: leaves an existing file alone and reports the skip.
+    overwrite: str = "ours"
+    #: Show a page's earlier result when it is clicked and the session does not have it,
+    #: reading it back from the file on disk.
+    recall: bool = True
+
+
 _SECTIONS: dict[str, type] = {
     "detection": DetectionConfig,
     "ocr": OcrConfig,
@@ -196,6 +231,7 @@ _SECTIONS: dict[str, type] = {
     "mcp": McpConfig,
     "paths": PathsConfig,
     "hf": HfConfig,
+    "results": ResultsConfig,
 }
 
 
@@ -209,6 +245,7 @@ class AppConfig:
     mcp: McpConfig = field(default_factory=McpConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     hf: HfConfig = field(default_factory=HfConfig)
+    results: ResultsConfig = field(default_factory=ResultsConfig)
 
     # -- construction -------------------------------------------------------
 
@@ -410,6 +447,15 @@ def validate_config_dict(
     m = McpConfig()
     _check_bool(errors, "mcp.enabled", get("mcp", "enabled", m.enabled))
     _check_enum(errors, "mcp.transport", get("mcp", "transport", m.transport), MCP_TRANSPORTS)
+    res = ResultsConfig()
+    _check_bool(errors, "results.autosave", get("results", "autosave", res.autosave))
+    _check_bool(errors, "results.recall", get("results", "recall", res.recall))
+    for key in ("save_dir", "subdir_name", "filename_format"):
+        value = get("results", key, getattr(res, key))
+        if not isinstance(value, str):
+            errors.append(_issue(f"results.{key}", f"expected a string, got {value!r}"))
+    _check_enum(errors, "results.overwrite",
+                get("results", "overwrite", res.overwrite), RESULTS_OVERWRITE)
     host = get("mcp", "host", m.host)
     if not isinstance(host, str) or not host:
         errors.append(_issue("mcp.host", "expected non-empty string"))
@@ -713,9 +759,17 @@ def cli_overrides(args: Any) -> dict[str, Any]:
     return patch
 
 
-def resolve_config(args: Any) -> AppConfig:
-    """defaults -> optional --config file -> CLI overrides."""
+def resolve_config(args: Any, settings: Optional[dict[str, Any]] = None) -> AppConfig:
+    """defaults -> remembered settings -> optional --config file -> CLI overrides.
+
+    `settings` is the GUI's remembered answers (`core/settings.py`), passed by the caller that
+    knows which door is opening. It sits *below* `--config` on purpose: naming a configuration
+    file is a deliberate act, and a file remembered last week must not quietly answer for it.
+    CLI flags still outrank everything, because they are the thing typed for *this* run.
+    """
     cfg = AppConfig.default()
+    if settings:
+        cfg, _changed = cfg.merged(settings)
     config_path = getattr(args, "config", None)
     if config_path:
         cfg = load_config_file(config_path)

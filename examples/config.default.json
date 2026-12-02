@@ -45,5 +45,13 @@
   },
   "hf": {
     "token_env": "HF_TOKEN"
+  },
+  "results": {
+    "autosave": true,
+    "save_dir": "subdir",
+    "subdir_name": "animetext",
+    "filename_format": "{stem}",
+    "overwrite": "ours",
+    "recall": true
   }
 }

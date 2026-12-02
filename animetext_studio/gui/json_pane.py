@@ -68,6 +68,7 @@ class JsonPane(QWidget):
         super().__init__(parent)
         self._result: Optional[PipelineResult] = None
         self._text = ""
+        self._start_dir: Optional[str] = None   # where Save opens (this page's results folder)
         self._ranges: dict[int, tuple[int, int]] = {}     # block id -> (first, last) line
         self._focused_id: Optional[int] = None
 
@@ -211,6 +212,11 @@ class JsonPane(QWidget):
         """Button slot: `clicked`'s `checked` bool must not arrive as `path`."""
         self.save_as()
 
+    def set_start_dir(self, path: Union[str, Path, None]) -> None:
+        """Where the Save dialog opens: this page's results folder, when the window knows it."""
+
+        self._start_dir = str(path) if path else None
+
     def save_as(self, path: Union[str, Path, None] = None) -> Optional[str]:
         """Write the document as UTF-8 JSON (asks for a path when none is given)."""
         if not self._text:
@@ -219,6 +225,10 @@ class JsonPane(QWidget):
             suggested = "animetext-result.json"
             if self._result is not None and self._result.image.file_name:
                 suggested = Path(self._result.image.file_name).stem + ".json"
+            if self._start_dir:
+                # Open where this page's results already are, rather than in whatever the
+                # process's working directory happens to be (P16).
+                suggested = str(Path(self._start_dir) / suggested)
             path, _ = QFileDialog.getSaveFileName(self, "Save result JSON", suggested,
                                                   "JSON (*.json)")
             if not path:

@@ -38,6 +38,7 @@ from ..core.imaging import describe, image_from_bytes, load_image, pil_to_qimage
 from ..core.jobs import JobManager
 from ..core.model_store import ModelStore, describe_hf_token
 from ..core.pipeline import Pipeline
+from ..core.results import Entry, ResultStore
 from ..core.types import ErrorCode, ImageInfo, JobState, PipelineResult, StudioError
 from ..engines.base import engines_badge_text, model_catalog, models_badge_text
 from .canvas import ResultCanvas
@@ -100,6 +101,21 @@ class MainWindow(QMainWindow):
         self._payload: tuple = ()
         self._result = None
         self._syncing = False           # re-entrancy guard for the three-way selection sync
+
+        # P15: a result belongs to its page, and the window shows one page. `_results` is the
+        # map between them (every page analysed this session, plus the file on disk) and
+        # `_shown_path` is the page on screen. When a settled job's page is not the one on
+        # screen, its result is filed away and said about - never painted over the page the
+        # operator moved to.
+        self._results = ResultStore(self._config.results)
+        self._shown_path = ""
+        # A job's page is claimed when it is *submitted* and spent when it *settles*, and the
+        # two are not the same moment: the finished signal is queued, so a settle can be
+        # delivered after the operator has already submitted the next page. A single slot
+        # would then file the earlier page's result under the later one (seen in a smoke run:
+        # two pages, one file on disk). One claim per running job, spent in order - exact,
+        # because the single-flight rule (D43) means jobs settle in the order they claimed.
+        self._claims: list[str] = []
 
         self.setWindowTitle(f"{APP_NAME} {__version__}" + ("  [mock]" if mock else ""))
         self.resize(1280, 860)          # the layout target from PLAN; splitters do the rest
@@ -518,7 +534,11 @@ class MainWindow(QMainWindow):
             return False
         self._payload = ("path", str(path))
         self._config.paths.last_image_dir = str(Path(str(path)).parent)
-        return self._accept_image(image, info)
+        # Recall is the human door's convenience (P15). A harness that calls `load_image`
+        # then `get_result` expects the answer it has always got — NO_IMAGE until it runs
+        # something — so the MCP door is not handed yesterday's document by the window.
+        return self._accept_image(image, info, path=str(path),
+                                  recall=not str(source).startswith("mcp"))
 
     def load_bytes(self, data: bytes, *, file_name: Optional[str] = None,
                    source: str = "clipboard") -> bool:
@@ -562,14 +582,63 @@ class MainWindow(QMainWindow):
         self._payload = ("pil", image)
         return self._accept_image(image, describe(image, source="clipboard", file_name=None))
 
-    def _accept_image(self, image, info: ImageInfo) -> bool:
+    def _accept_image(self, image, info: ImageInfo, *, path: Optional[str] = None,
+                      recall: bool = True) -> bool:
         self._image, self._info = image, info
+        self._shown_path = str(path) if path else ""
+        # The Save dialog opens where this page's results live, not in whatever the process's
+        # working directory happens to be (P16). Only when the page came from a file: a pasted
+        # image has no folder to belong to, and guessing the last one would be worse than the
+        # dialog asking.
+        self._json_pane.set_start_dir(self._results.directory_for(path) if path else None)
         self.clear_result()          # boxes from the previous page must not follow this one
         self._show_preview()
+        self.panel.generate_button.setEnabled(True)
+        recalled = self._recall_into_view() if recall else None
+        if recalled is not None:
+            return True
         self._say(f"Loaded {info.file_name or info.source} "
                   f"({info.width}×{info.height} px)")
-        self.panel.generate_button.setEnabled(True)
         return True
+
+    def _recall_into_view(self) -> Optional[Entry]:
+        """Show what this page already has, if it has anything (P15.1).
+
+        Clicking a name in the browser is a question about that page, and the honest answer
+        may be an analysis from five minutes ago, from yesterday's run, or none. The status
+        line always says which, because a result shown without its provenance is how a stale
+        analysis gets believed.
+        """
+
+        entry = self._results.recall(self._shown_path) if self._shown_path else None
+        if entry is None:
+            return None
+        self.set_result(entry.result)
+        where = {"run": "analysed this session", "memory": "analysed this session",
+                 "disk": f"read from {Path(entry.saved_to or '?').name}"}[entry.origin]
+        note = f" — {where}"
+        if entry.stale:
+            note += " · the file has changed since"
+        self.status_label.setText(f"{entry.result.block_count} block(s) for "
+                                  f"{self._info.file_name if self._info else ''}{note}")
+        return entry
+
+    def save_all_results(self) -> list:
+        """Commit every page analysed this session (the batch's save-all, P15.3 d)."""
+
+        self._results.settings = self._config.results
+        writes = self._results.write_all()
+        good = [w for w in writes if w.ok]
+        kept = [w for w in writes if w.action == "kept both"]
+        skipped = [w for w in writes if w.action == "skipped"]
+        bad = [w for w in writes if not w.ok]
+        self._say(f"saved {len(good)} result(s)"
+                  + (f", {len(kept)} filed aside under new names" if kept else "")
+                  + (f", {len(skipped)} left alone" if skipped else "")
+                  + (f", {len(bad)} failed ({bad[0].detail})" if bad else ""))
+        for item in kept:
+            self._say(f"{Path(item.target).name}: {item.detail}")
+        return writes
 
     def _show_preview(self) -> None:
         if self._image is None:
@@ -613,18 +682,30 @@ class MainWindow(QMainWindow):
             return False
         config = self.panel.collect_into(self._config)
         self._config = config
+        self._results.settings = config.results        # the panel's answers, this run
         self._manager.pipeline = Pipeline(self._manager.detection, self._manager.ocr, config)
         kind = self._payload[0] if self._payload else "pil"
         if kind == "path":
-            return self._bridge.start_file(self._payload[1])
+            return self._submit(self._bridge.start_file(self._payload[1]))
         if kind == "bytes":
-            return self._bridge.start_bytes(self._payload[1], file_name=self._payload[2],
-                                            source="clipboard")
+            return self._submit(self._bridge.start_bytes(
+                self._payload[1], file_name=self._payload[2], source="clipboard"))
         # a pasted QImage: re-encode once so the job path is identical to a file/bytes run
         from ..core.imaging import to_png_bytes
 
-        return self._bridge.start_bytes(to_png_bytes(self._image), file_name=None,
-                                        source="clipboard")
+        return self._submit(self._bridge.start_bytes(to_png_bytes(self._image),
+                                                     file_name=None, source="clipboard"))
+
+    def _submit(self, started: bool) -> bool:
+        """Claim the page for a job that actually started (P15).
+
+        A refused submission never settles, so a claim taken for it would stay in the queue and
+        mis-file the next job's result against the wrong page.
+        """
+
+        if started:
+            self._claims.append(self._shown_path)
+        return bool(started)
 
     def cancel(self) -> bool:
         """Stop the running page — and the batch with it (P10.4).
@@ -649,6 +730,29 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, result: PipelineResult) -> None:
         self._set_busy(False)
+        # A job started by the window claims its page up front; one started by the MCP door
+        # has not, and for it the page the window is showing *is* the page that ran.
+        # A claim exists only for a job this window started; the harness's jobs have none, and
+        # for them the page the window is showing *is* the page that ran.
+        claimed = bool(self._claims)
+        path = self._claims.pop(0) if claimed else self._shown_path
+        entry = None
+        if path and claimed:                           # a page we can file and re-find
+            entry = self._results.remember(path, result)
+            if self._config.results.autosave:
+                write = self._results.write(path, result=result)
+                if write.ok:
+                    entry = self._results.get(path) or entry
+                    if write.action == "kept both":
+                        self._say(write.detail)
+        if self._shown_path and path and self._shown_path != path:
+            # The operator moved on while this was running. The work is kept, not displayed:
+            # painting it here is the stale-output bug the review was about.
+            self._say(f"{Path(path).name}: {result.block_count} block(s) — saved, "
+                      f"not shown (you are looking at another page)")
+            self._queue_settled(ok=True)
+            self.refresh_engine_badge()
+            return
         self.set_result(result)
         self.result_ready.emit(result)
         self.refresh_engine_badge()      # a run is what loads the engines (P8)
@@ -658,11 +762,15 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, error: StudioError) -> None:
         self._set_busy(False)
+        if self._claims:
+            self._claims.pop(0)        # a failed job files nothing (P15)
         self.refresh_engine_badge()      # a failed load is exactly when the state matters
         self._say(f"{error.code.value}: {error.message}")
         self._queue_settled(ok=False)    # one bad page does not end a batch
 
     def _on_cancelled(self) -> None:
+        if self._claims:
+            self._claims.pop(0)        # a cancelled job files nothing (P15)
         self._set_busy(False)
         self.refresh_engine_badge()
         self._say("Cancelled.")
@@ -974,6 +1082,8 @@ class MainWindow(QMainWindow):
         self._image = None
         self._info = None
         self._payload = ()
+        self._shown_path = ""      # nothing is on screen, so no page owns a finished job
+        self._claims = []
         self.image_label.clear()
         self.image_label.setMinimumSize(0, 0)
         self.caption_label.setText("no image")
@@ -1039,16 +1149,16 @@ class MainWindow(QMainWindow):
         result = self.current_result
         if not ids or result is None:
             return False
-        kind = self._payload[0] if self._payload else "pil"
+        kind = self._payload[0] if self._payload else "pil"   # a re-read belongs to the page
         if kind == "path":
-            return self._bridge.start_reocr_file(self._payload[1], result, ids)
+            return self._submit(self._bridge.start_reocr_file(self._payload[1], result, ids))
         from ..core.imaging import to_png_bytes
         if kind == "bytes":
-            return self._bridge.start_reocr_bytes(self._payload[1], result, ids,
-                                                  file_name=self._payload[2],
-                                                  source="clipboard")
-        return self._bridge.start_reocr_bytes(to_png_bytes(self._image), result, ids,
-                                              file_name=None, source="clipboard")
+            return self._submit(self._bridge.start_reocr_bytes(
+                self._payload[1], result, ids, file_name=self._payload[2],
+                source="clipboard"))
+        return self._submit(self._bridge.start_reocr_bytes(
+            to_png_bytes(self._image), result, ids, file_name=None, source="clipboard"))
 
     def _on_table_selection(self) -> None:
         if self._syncing:
@@ -1162,6 +1272,25 @@ class MainWindow(QMainWindow):
         """Register a callable to run first thing on close (closes the Qt bridge)."""
         self._closing_hook = hook
 
+    def _remember_settings(self) -> None:
+        """Write what the panel currently says, for the next time the window opens (P16).
+
+        The panel's answers, not `self._config`: the panel is what the operator last touched,
+        and it is the same `collect_into` a run uses, so what is remembered is what a run would
+        have done. Nothing is written for the mock window (`--gui-smoke`, the test suite) and
+        nothing is ever written by a door that has no operator.
+        """
+
+        if self._mock or getattr(self, "_settings_written", False):
+            return
+        from ..core.settings import save_settings
+
+        try:
+            written = save_settings(self.panel.collect_into(self._config))
+        except Exception:                                   # noqa: BLE001 - closing regardless
+            return
+        self._settings_written = written is not None
+
     def closeEvent(self, event) -> None:                          # noqa: N802 (Qt API)
         hook = getattr(self, "_closing_hook", None)
         if hook is not None:
@@ -1169,6 +1298,7 @@ class MainWindow(QMainWindow):
                 hook()
             except Exception:                                       # noqa: BLE001
                 pass    # a dead bridge must not keep the window open
+        self._remember_settings()
         self._bridge.shutdown()
         if self._manager.is_busy:
             self._manager.cancel()
@@ -1321,6 +1451,7 @@ class MainWindow(QMainWindow):
 
         dock = DatasetDock(self)
         dock.display_requested.connect(self.show_dataset_entry)
+        dock.save_all_requested.connect(self.save_all_results)
         dock.queue_requested.connect(self.queue_paths)
         dock.stop_requested.connect(self.stop_queue)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)

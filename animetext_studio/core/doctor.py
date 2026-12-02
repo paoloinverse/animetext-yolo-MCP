@@ -148,6 +148,20 @@ class Probes:
     #: bites — a card another program filled is still a card torch happily chooses.
     gpu_memory: Callable[[int], Optional[tuple[int, int]]] = lambda index: _gpu_memory(index)
 
+    #: Can this process write here? `os.access` asks without doing: the doctor's rule is that
+    #: it describes the machine and touches nothing (D84), so it may not create a probe file
+    #: to find out.
+    writable: Callable[[Path], bool] = lambda path: _is_writable(path)
+
+
+def _is_writable(path: Path) -> bool:
+    import os
+
+    try:
+        return os.access(Path(str(path)), os.W_OK)
+    except OSError:
+        return False
+
 
 def _gpu_memory(index: int) -> Optional[tuple[int, int]]:
     info = vram.probe_nvidia_smi(index=index)
@@ -317,6 +331,9 @@ class Context:
 
     def free_bytes(self, path: Path) -> Optional[int]:
         return _ask(lambda: self.probes.disk_free_bytes(path))
+
+    def writable(self, path: Path) -> bool:
+        return bool(_ask(lambda: self.probes.writable(path), False))
 
     def token_file(self) -> Optional[Path]:
         return _ask(lambda: self.probes.token_file())
@@ -595,6 +612,42 @@ def check_vram(ctx: Context, device: str) -> list[Finding]:
                      "measured": decision.measured})]
 
 
+def check_results(ctx: Context) -> list[Finding]:
+    """Where results go, and whether anything will be able to land there (P16).
+
+    The folder comes from `ResultStore.directory_for` — the same call a save makes — so the
+    report cannot promise a folder the application will not write to. That includes the case a
+    printed config would get wrong: `$ANIMETEXT_RESULTS_DIR` overrides `results.save_dir`.
+    """
+
+    from .results import RESULTS_DIR_ENV, ResultStore
+
+    store = ResultStore(ctx.config.results)
+    anchor = Path(str(ctx.config.paths.last_image_dir or ".")) / "page.png"
+    folder = store.directory_for(anchor)
+    origin = "$ANIMETEXT_RESULTS_DIR" if (ctx.env(RESULTS_DIR_ENV) or "").strip() \
+        else "results.save_dir"
+    exists = bool(_ask(lambda: folder.is_dir(), False))
+    writable = bool(_ask(lambda: ctx.writable(folder), False)) if exists else False
+    data = {"folder": str(folder), "from": origin, "exists": exists, "writable": writable}
+    if exists and writable:
+        free = ctx.free_bytes(folder)
+        if free is not None:
+            data["free_bytes"] = int(free)
+        return [Finding("results", OK,
+                        f"results go to {folder} ({origin}); it is writable", data=data)]
+    if exists:
+        return [Finding("results", WARN,
+                        f"results go to {folder} ({origin}) and this process cannot write "
+                        "there, so saving (and autosave) will fail",
+                        f"grant write access to that folder, or point results elsewhere: "
+                        f"results.save_dir in the config, or ${RESULTS_DIR_ENV}",
+                        ErrorCode.IO_ERROR, data)]
+    return [Finding("results", OK,
+                    f"results go to {folder} ({origin}); the folder does not exist yet and is "
+                    "created the first time a result is saved", data=data)]
+
+
 def check_doors(ctx: Context) -> list[Finding]:
     """The two optional doors: the window and the MCP endpoint."""
     out: list[Finding] = []
@@ -794,6 +847,7 @@ DOCTOR_CHECKS: tuple[Callable[[Context], list[Finding]], ...] = (
     check_dependencies,
     check_torch,
     check_doors,
+    check_results,
     check_bundle,
     check_token,
     check_fonts,

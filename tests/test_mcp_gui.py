@@ -33,7 +33,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from types import SimpleNamespace                                   # noqa: E402
 
-from animetext_studio.core.config import AppConfig, McpConfig        # noqa: E402
+from animetext_studio.core.config import AppConfig
+from animetext_studio.core.config import McpConfig        # noqa: E402
 from animetext_studio.core.jobs import JobManager                    # noqa: E402
 from animetext_studio.core.pipeline import Pipeline                  # noqa: E402
 from animetext_studio.engines.base import FakeDetectionEngine, FakeOcrEngine  # noqa: E402

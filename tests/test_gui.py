@@ -22,7 +22,9 @@ from types import SimpleNamespace                               # noqa: E402
 from PIL import Image                                           # noqa: E402
 
 from animetext_studio.core import annotation as A              # noqa: E402
-from animetext_studio.core.config import MODEL_PRESETS, AppConfig  # noqa: E402
+from animetext_studio.core.config import (  # noqa: E402
+    MODEL_PRESETS, AppConfig, ResultsConfig,
+)
 from animetext_studio.core.jobs import JobManager               # noqa: E402
 from animetext_studio.core.pipeline import Pipeline             # noqa: E402
 from animetext_studio.core.types import (                       # noqa: E402
@@ -110,6 +112,10 @@ def build_window(*, blocked: bool = False, mock: bool = False, config=None):
     from animetext_studio.core.pipeline import engines_from_config
 
     config = config or AppConfig.default()
+    # A GUI test that runs a job would otherwise commit its result next to
+    # examples/sample_page.png, which is somebody else's folder (P15). Tests that care about
+    # the file are in test_p15_results.py and point the results at a temp directory.
+    config.results.autosave = False
     if mock:
         engines = engines_from_config(config, mock=True)
     else:
@@ -628,12 +634,23 @@ class TestCanvas:
         assert canvas.pick(350, 250) == 0
         assert canvas.pick(500, 500) == -1
 
-    def test_a_new_image_never_keeps_the_old_boxes(self, finished):
+    def test_a_different_image_never_keeps_the_old_boxes(self, finished, tmp_path):
+        """The rule this test was written for, plus the half P15 added to it.
+
+        A page nobody has analysed shows nothing; the page that *has* keeps what was said
+        about it. Re-loading the same file therefore brings its analysis back — which is the
+        feature, not the bug — so the "old boxes" case is checked against a second file.
+        """
+
         win, _result = finished
         assert win.canvas.has_result
-        win.load_path(SAMPLE)
+        other = tmp_path / "another-page.png"
+        other.write_bytes(Path(SAMPLE).read_bytes())
+        win.load_path(other)
         assert not win.canvas.has_result
         assert win.summary_label.text() == "no result yet"
+        win.load_path(SAMPLE)
+        assert win.canvas.has_result
 
     def test_fit_and_actual_size_are_mirrored_in_the_panel(self, finished):
         win, _result = finished

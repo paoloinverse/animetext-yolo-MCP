@@ -91,6 +91,18 @@ def run_gui(args, config: AppConfig, *, smoke: bool = False) -> int:
                                      "2. or run headless: --headless --run --image FILE"]}) from exc
 
     from .main_window import MainWindow
+    from ..core.config import resolve_config
+    from ..core.settings import load_settings, settings_path
+
+    # P16: the window's memory. Restored before a single engine is built, so a remembered
+    # device or weights folder is what this run actually uses, and never restored over an
+    # explicit --config (naming a file is a deliberate act). A settings file that cannot be
+    # read is reported, not fatal: the window opens on the defaults either way.
+    settings_problem = None
+    if not getattr(args, "config", None):
+        remembered, settings_problem = load_settings()
+        if remembered:
+            config = resolve_config(args, settings=remembered)
 
     manager = build_manager(config, mock=getattr(args, "mock", False),
                             hf_token=getattr(args, "hf_token", None))
@@ -102,6 +114,10 @@ def run_gui(args, config: AppConfig, *, smoke: bool = False) -> int:
     server, mcp_info = start_mcp(service, config, window=window)
     window.mcp_service, window.mcp_server = service, server
     window.show()
+    if settings_problem:
+        window._say(f"settings: {settings_problem}")
+    elif getattr(args, "verbose", False) and config is not None:
+        window._say(f"settings restored from {settings_path()}")
     if getattr(args, "image", None):
         window.load_path(args.image)
     # `--preload` (P8.3): the flag used to exist and do nothing. It now warms the engines on

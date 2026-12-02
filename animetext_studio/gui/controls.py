@@ -95,6 +95,7 @@ class ControlPanel(QWidget):
         layout.addWidget(self._ocr_group())
         layout.addWidget(self._order_group())
         layout.addWidget(self._view_group())
+        layout.addWidget(self._results_group())
         layout.addWidget(self._run_group())
         layout.addWidget(self._config_group())
         layout.addStretch(1)
@@ -426,6 +427,61 @@ class ControlPanel(QWidget):
         form.addRow(self.nfkc_check)
         return box
 
+    def _results_group(self) -> QWidget:
+        """Where a finished analysis goes on disk, and how careful to be about it (P15).
+
+        These are file-policy knobs, so they are grouped and worded like file policy: what
+        gets written, where, named how, and what happens when something is already there.
+        Every one of them is a `results.*` config key, so the answers outlive the window.
+        """
+
+        box = QGroupBox("Results", self)
+        form = QFormLayout(box)
+
+        self.autosave_check = QCheckBox("Save each result automatically", box)
+        self.autosave_check.setToolTip(
+            "Write the document as soon as a page finishes. Off keeps results in memory\n"
+            "until Save results (in the Files dock) or the JSON pane's Save says otherwise.")
+        form.addRow(self.autosave_check)
+
+        self.save_dir_combo = QComboBox(box)
+        self.save_dir_combo.addItems(["beside", "subdir"])
+        self.save_dir_combo.setEditable(True)      # or type a folder of your own
+        self.save_dir_combo.setToolTip(
+            "beside: next to the page · subdir: one folder inside the page's folder\n"
+            "or type a directory (relative to the project, ~/ accepted) for all results")
+        form.addRow("Save to", self.save_dir_combo)
+
+        self.subdir_edit = QLineEdit(box)
+        self.subdir_edit.setPlaceholderText("animetext")
+        self.subdir_edit.setToolTip("The folder created by subdir")
+        form.addRow("Subfolder", self.subdir_edit)
+
+        self.name_format_edit = QLineEdit(box)
+        self.name_format_edit.setPlaceholderText("{stem}")
+        self.name_format_edit.setToolTip(
+            "Tokens: {stem} the page name without its extension, {name} with it,\n"
+            "{timestamp} like 20261202-143015, {model} the detector variant.\n"
+            "Text around a token is your prefix and suffix: ocr_{stem}_final")
+        form.addRow("Name format", self.name_format_edit)
+
+        self.overwrite_combo = QComboBox(box)
+        for label, value in (("Keep both, never overwrite", "ours"),
+                             ("Overwrite any file", "always"),
+                             ("Skip if the file exists", "never")):
+            self.overwrite_combo.addItem(label, value)
+        self.overwrite_combo.setToolTip(
+            "Our own earlier result for the same page is always replaced. The choice is\n"
+            "about files we did not write: keep both under new names, replace, or skip.")
+        form.addRow("If it exists", self.overwrite_combo)
+
+        self.recall_check = QCheckBox("Show an earlier result when a page is clicked", box)
+        self.recall_check.setToolTip(
+            "Read the result back from disk when this session does not have it, saying\n"
+            "where it came from. A page whose file has changed since is marked.")
+        form.addRow(self.recall_check)
+        return box
+
     def _order_group(self) -> QWidget:
         box = QGroupBox("Layout", self)
         form = QFormLayout(box)
@@ -603,6 +659,14 @@ class ControlPanel(QWidget):
             self.tokens_spin.setValue(int(config.ocr.max_new_tokens))
             self.padding_spin.setValue(int(config.ocr.crop_padding_px))
             self.nfkc_check.setChecked(bool(config.ocr.normalize_nfkc))
+            self.autosave_check.setChecked(bool(config.results.autosave))
+            self.save_dir_combo.setCurrentText(config.results.save_dir)
+            self.subdir_edit.setText(config.results.subdir_name)
+            self.name_format_edit.setText(config.results.filename_format)
+            index = self.overwrite_combo.findData(config.results.overwrite)
+            if index >= 0:
+                self.overwrite_combo.setCurrentIndex(index)
+            self.recall_check.setChecked(bool(config.results.recall))
             order_index = self.order_combo.findData(config.pipeline.reading_order)
             if order_index >= 0:
                 self.order_combo.setCurrentIndex(order_index)
@@ -636,6 +700,12 @@ class ControlPanel(QWidget):
         out.ocr.max_new_tokens = int(self.tokens_spin.value())
         out.ocr.crop_padding_px = int(self.padding_spin.value())
         out.ocr.normalize_nfkc = bool(self.nfkc_check.isChecked())
+        out.results.autosave = bool(self.autosave_check.isChecked())
+        out.results.save_dir = self.save_dir_combo.currentText().strip() or "beside"
+        out.results.subdir_name = self.subdir_edit.text().strip() or "animetext"
+        out.results.filename_format = self.name_format_edit.text().strip() or "{stem}"
+        out.results.overwrite = self.overwrite_combo.currentData() or "ours"
+        out.results.recall = bool(self.recall_check.isChecked())
         out.pipeline.reading_order = self.order_combo.currentData()
         out.gui.overlay_visible = bool(self.overlay_check.isChecked())
         out.gui.labels_visible = bool(self.labels_check.isChecked())

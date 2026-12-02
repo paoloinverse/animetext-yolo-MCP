@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,37 @@ from animetext_studio.core.types import (
     BBox, DetectionInfo, ImageInfo, OcrInfo, PipelineResult, TextBlock, TimingMs,
     color_for_index, sha256_bytes, DETECTION_REPO, OCR_REPO, TEXT_LABEL,
 )
+
+from animetext_studio.core.config import ResultsConfig as _ResultsConfig
+
+# A test run must not write into the repository, and must not be influenced by a result file
+# that a person's own session left next to a sample page. Both are handled here rather than in
+# a fixture because a module that builds its `AppConfig` at import time does so before any
+# fixture runs:
+#
+#   autosave=False  no run commits a document on its own;
+#   save_dir=<tmp>  and if something writes anyway (an explicit Save all, a config read from
+#                   a document with autosave on), it lands in a temp folder instead of beside
+#                   `examples/sample_page.png` - where the *next* test would recall it and
+#                   inherit the earlier test's output as a phantom bug.
+#
+# Tests that are about the file (tests/test_p15_results.py) set both keys on their own config,
+# which shadows this, and assert against their own temp folders.
+import os as _os
+import tempfile as _tempfile
+
+_RESULTS_SANDBOX = Path(_tempfile.mkdtemp(prefix="animetext-test-results-"))
+_ResultsConfig.autosave = False
+_ResultsConfig.save_dir = str(_RESULTS_SANDBOX)
+# ...and the environment form, because `save_dir` in a config *document* would otherwise win
+# over the patched class default, and a door started as a subprocess (`--headless`, the stdio
+# and HTTP servers) never imports this file at all. A window still alive when its own test
+# ended can finish a job during some later module - which is exactly how one run wrote a
+# result next to `examples/sample_page.png` and handed it to the next test as a bug.
+_os.environ["ANIMETEXT_RESULTS_DIR"] = str(_RESULTS_SANDBOX)
+# The same for remembered settings: a test that closes a window must not write into whoever's
+# home directory, and a leftover file there would silently shape the next run's config.
+os.environ["ANIMETEXT_SETTINGS_PATH"] = str(_RESULTS_SANDBOX / "settings.json")
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +64,6 @@ def _bundle_isolation(tmp_path, request, monkeypatch):
 from animetext_studio.core.config import load_schema  # noqa: F401,E402  (re-exported)
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "animetext_studio" / "schemas"
-
 
 @pytest.fixture
 def sample_result() -> PipelineResult:
@@ -62,7 +93,6 @@ def sample_result() -> PipelineResult:
         created_at="2026-11-19T12:00:00+08:00",
     )
 
-
 # ---------------------------------------------------------------------------
 # Part 7 — MCP fixtures (imported lazily: the suite must stay green without the SDK)
 # ---------------------------------------------------------------------------
@@ -78,7 +108,6 @@ def free_port():
             return int(sock.getsockname()[1])
 
     return take
-
 
 @pytest.fixture
 def mock_service():
@@ -96,7 +125,6 @@ def mock_service():
     manager = JobManager(Pipeline(engines.detection, engines.ocr, config))
     return StudioService(manager, config, mock=True)
 
-
 @pytest.fixture
 def mcp_http(mock_service, free_port):
     """A live streamable-http server on a free loopback port: {service, server, info, url}."""
@@ -112,7 +140,6 @@ def mcp_http(mock_service, free_port):
                "url": info["url"]}
     finally:
         server.stop()
-
 
 @pytest.fixture
 def slow_gate(mock_service):

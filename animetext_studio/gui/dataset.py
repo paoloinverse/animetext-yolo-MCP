@@ -69,6 +69,8 @@ class DatasetDock(QDockWidget):
     queue_requested = Signal(list)
     #: the pending queue should be dropped
     stop_requested = Signal()
+    #: "write everything this session analysed" — the window owns the store (P15.3 d)
+    save_all_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__("Dataset", parent)
@@ -115,8 +117,13 @@ class DatasetDock(QDockWidget):
         self.stop_button = QPushButton("Stop", body)
         self.stop_button.setToolTip("Drop the pages that have not started")
         self.stop_button.clicked.connect(self.stop_requested)
+        self.save_all_button = QPushButton("Save results", body)
+        self.save_all_button.setToolTip(
+            "Write every page analysed this session to disk. Each file is named and placed "
+            "by the Results settings; a file this app did not write is never overwritten.")
+        self.save_all_button.clicked.connect(self.save_all_requested)
         for widget in (self.show_button, self.queue_button, self.queue_all_button,
-                       self.stop_button):
+                       self.save_all_button, self.stop_button):
             buttons.addWidget(widget)
         layout.addLayout(buttons)
 

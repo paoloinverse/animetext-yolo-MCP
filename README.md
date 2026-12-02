@@ -482,7 +482,7 @@ animetext-studio [flags]            # default action: the GUI
 | `--verify-weights` | — | read the detection weights off the **disk** (not the hub's index), print the verdict and exit; 0 ready, 12 not — downloads nothing |
 | `--repair-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
 | `--no-weights-check` | off | skip the startup weights check when the GUI opens |
-| `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, **the free VRAM on the card `ocr.device` points at and whether the model fits there**, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
+| `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, **the free VRAM on the card `ocr.device` points at and whether the model fits there**, **where results go and whether that folder is writable**, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
 | `--dump-default-config` | — | print the built-in defaults and exit |
 | `--validate-config PATH` | — | validate a document, print `{valid, errors, warnings}`, exit 2 if invalid |
 | `--export-config PATH` | — | write the resolved config (defaults + file + CLI) |
@@ -619,6 +619,23 @@ defaults, and `--verbose` lists what was defaulted — an old file is never a re
 | `paths.weights_local` | `""` | | keep fetched weights here instead of the hub cache; `""` = hub cache. Bare name = under the project root; nothing is moved automatically |
 | `paths.offline` | `false` | | sets `HF_HUB_OFFLINE` |
 | `hf.token_env` | `HF_TOKEN` | | which environment variable to read |
+| `results.autosave` | `true` | | write the document the moment a page finishes; `false` keeps results in memory until **Save results** or the JSON pane's **Save** |
+| `results.save_dir` | `subdir` | `subdir` · `beside` · a path · `$ANIMETEXT_RESULTS_DIR` | `subdir` collects a folder's results in one folder inside it (the default, so a folder of scans is left as you found it); `beside` puts each document next to its page; any other value is a directory of your own. `$ANIMETEXT_RESULTS_DIR` overrides it for the whole machine, every door included |
+| `results.subdir_name` | `animetext` | | the folder `subdir` creates |
+| `results.filename_format` | `{stem}` | tokens `{stem}` `{name}` `{timestamp}` `{model}` | text around a token is your prefix and suffix: `ocr_{stem}_final`, or `{stem}-{timestamp}` for a new file per run |
+| `results.overwrite` | `ours` | `ours` · `always` · `never` | our own earlier result for the same page is always replaced. This is about files we did not write: `ours` files the new one aside under a timestamped name, `always` replaces, `never` skips and says so |
+| `results.recall` | `true` | | show a page's earlier result when it is clicked and this session does not have it, reading the file back — and marking it if the page has changed since |
+
+**Remembered settings.** Close the window and the answers go with it — unless you let the app
+remember them, which it does by default: on close the window writes what the panel said to
+`$XDG_CONFIG_HOME/animetext-studio/settings.json` (`~/.config/...` when that variable is unset,
+or wherever `ANIMETEXT_SETTINGS_PATH` points), and the next window opens on it. Three limits keep
+that file from becoming a second configuration source: an explicit `--config` and any CLI flag
+outrank it; a **bearer token is never written to it** (the `results`/`mcp` sections are stored with
+the same `<redacted>` sentinel an exported config uses, so the file is safe to attach to a report);
+and a file that cannot be parsed is reported in the status bar and ignored, never fatal. Set
+`ANIMETEXT_NO_SETTINGS=1` to switch the mechanism off for a door that must be reproducible, or
+delete the file to forget (its path is the one above, or whatever `ANIMETEXT_SETTINGS_PATH` says).
 
 **Live versus restart.** Every key except the five marked **restart** is applied to the running
 app the moment it changes — thresholds, device, patch budget, overlay, reading order, even

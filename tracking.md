@@ -2078,3 +2078,121 @@ a measured shortfall instead of on a hope, and the numbers behind both decisions
 (`--doctor`, `status().detail`, `plan()`, the progress line, `--verbose`). New `core/vram.py`, new
 `ocr.min_free_vram_mb` (config, `--min-free-vram`, MCP `set_config`, GUI), no restart required.
 **1520 passed, 1 skipped, 0 failed.** Pushed as `main` with tag `v0.2.4`.
+
+## Round 15 (live report after v0.2.4): a result belongs to its page
+
+The operator's next round of live use reported the output side, and both halves had the same
+root: `MainWindow` held **one** result (`self._result`), so the analysis of a page died when
+another page was clicked, a batch kept only its last page, and a run that finished after the
+operator had moved on painted its boxes over the page now on screen. The plan for this round
+came out of their own list (a–e): commit results as they finish, recall them when the file is
+clicked again, nameable and placeable output, save-all for a batch, keep the single-file Save,
+and persist the choices.
+
+**The concept, not the patch.** `core/results.py` is the map from page to result: in memory for
+the session, on disk when asked, with the page as the key (`key()` resolves the spellings of one
+file to one identity). The window keeps the invariant that *what is displayed belongs to what is
+displayed*: `_shown_path` is the page on screen, `_running_path` the page a job was claimed for,
+and a finished run whose page differs is filed and reported instead of painted. That one rule
+closes the stale-output report and the forgotten-result report together.
+
+**Written as the ordinary document.** No GUI-private format: the file is the result document the
+CLI and MCP already publish, so a page's analysis can be recalled from a file produced by
+`--headless`, by `save_result`, or by last week. Recall is by content, not by filename luck —
+the name the current format produces is tried first, then filename-shaped candidates whose
+document must validate *and* name that image; a hash mismatch does not disqualify it but marks
+it (`the file has changed since`), because showing an older analysis with its provenance beats
+showing nothing. A file that is not a result document is treated as somebody's JSON, not as a
+broken result.
+
+**Overwriting is a policy, not a habit** (`results.overwrite`): `ours`, the default, replaces the
+result this app wrote for that same page and *files a collision aside* under a timestamped name
+rather than replacing a file it did not write; `always` replaces; `never` skips and says so.
+`results.save_dir` is the "philosophy" question — `subdir` (the default: one folder inside the
+page's folder, so a folder of scans is left as it was found), `beside`, or a directory of your
+own — and `results.filename_format` carries prefix, suffix, the page name and `{timestamp}` in
+one template. `save_dir`/`subdir_name`/`filename_format`/`overwrite`/`autosave`/`recall` are all
+panel fields under Results and all config keys, so they outlive the window.
+
+**`ANIMETEXT_RESULTS_DIR`** joins `ANIMETEXT_MODELS_DIR`: the results folder, said once for the
+machine, honoured by every door — including one started as a subprocess, which turned out to
+matter.
+
+**The suite learned something about itself.** Two GUI/MCP test modules were writing real result
+files beside `examples/sample_page.png`; the next run recalled them, and one test's output became
+another test's phantom bug (`get_result` answering with a document instead of `NO_IMAGE`).
+Redirecting the default in a fixture was not enough — a module that builds its `AppConfig` at
+import time beats every fixture, and a door running as a subprocess never imports conftest at
+all. `tests/conftest.py` now sets both the class default and the environment variable, and
+`test_p15_results.py` opts back out for the tests that assert on where a file lands. Three
+consecutive full runs, same result, clean working tree.
+
+**One contract deliberately unchanged:** the MCP door. A harness that calls `load_image` then
+`get_result` still gets `NO_IMAGE`, and a run it starts is shown but not filed — the harness has
+`save_result`, and that decision stays its own. Recall and autosave are the window's behaviour,
+which is what the report was about. `test_the_harness_door_is_left_exactly_as_it_was` pins it.
+
+22 tests in `tests/test_p15_results.py`; `test_a_new_image_never_keeps_the_old_boxes` was
+rewritten (and strengthened) as `test_a_different_image_never_keeps_the_old_boxes`, because
+re-opening the *same* page now legitimately brings its analysis back. **1542 passed, 1 skipped,
+0 failed.**
+
+**A race the smoke run caught, after the tests were green.** Claims were first a single slot
+("the page the running job belongs to"), but the finished signal is *queued*: a settle can be
+delivered after the operator has already submitted the next page, and the earlier page's result
+was then filed under the later one — two pages analysed, one file on disk, and a document on a
+page it never came from. Claims are now a queue, taken only for a job that actually started
+(`_submit`: a refused submission never settles, so a claim taken for it would mis-file the next
+result) and spent in order — exact, because the single-flight rule makes jobs settle in the order
+they claimed. `test_a_settle_delivered_a_tick_late_is_still_filed_to_its_own_page` pins it.
+
+Verified on the live window, offscreen, mock engines: three pages through the dock queue → three
+results in memory, three documents in `<folder>/animetext/`, and clicking each name back brings
+its own analysis back. **1543 passed, 1 skipped, 0 failed**, working tree clean after three
+consecutive runs.
+
+Left open, offered rather than assumed: the JSON pane's Save dialog still suggests a bare file
+name rather than the results folder for the page; `--doctor` has no line for a results folder
+that is not writable; and settings still persist only through the config export/import doors, not
+automatically at close (the operator's "saved to a config file to be loaded next run" is half
+done — the keys are config keys, so an exported document carries them, but the window does not
+write one itself).
+
+---
+
+## Round 16 — the three answers that only matter on the second run
+
+The operator confirmed the P15 result work and asked for the three things it had left as offers.
+
+**The Save dialog opens where the page's results live.** `JsonPane.set_start_dir`, set by the
+window when a page is accepted, to `ResultStore.directory_for(page)` — the same call a save
+makes, so the dialog cannot offer a folder the application would not write to. A page from the
+clipboard keeps the plain dialog: a pasted image belongs to no folder, and pointing the operator
+at the last one they used would be a guess dressed as a default.
+
+**`--doctor` reports where results go and whether they can land there.** `check_results` resolves
+the folder through `directory_for`, so `$ANIMETEXT_RESULTS_DIR` beating `results.save_dir` is
+shown as the thing in force rather than the thing the config says; a folder that exists and
+refuses the write is WARN with both exits named (`results.save_dir`, the environment variable) and
+`IO_ERROR` attached, and one that does not exist yet is OK with the reason — it is created by the
+first save. The writability probe is `os.access`: the doctor's rule that it describes the machine
+and touches nothing (D84) rules out the usual way of finding out.
+
+**Settings survive a close.** `core/settings.py`: on close the window writes what the panel says
+to `$XDG_CONFIG_HOME/animetext-studio/settings.json` (`ANIMETEXT_SETTINGS_PATH` to move it,
+`ANIMETEXT_NO_SETTINGS=1` to switch it off) and the next window restores it — *before* the engines
+are built, so a remembered device or weights folder is what the run uses, not what the window
+merely displays. Layering is `defaults → remembered → --config → flags`: naming a configuration
+file is a deliberate act and a file left by last week's session does not answer for it. A bearer
+token is never written; the same `<redacted>` sentinel an exported config uses is stored instead,
+and `strip_redacted` stops it coming back as a literal token. Unparseable settings are reported in
+the status bar and ignored. The mock window writes nothing, so `--gui-smoke` and the suite leave
+no settings behind, and conftest points the path at the test sandbox so no run can shape the next.
+
+11 tests in `tests/test_p16_persistence.py`, each one about a *later* process: write the state,
+then read it back through the door that has to honour it. **1554 passed, 1 skipped, 0 failed**,
+tree clean afterwards, twice.
+
+One claim was removed rather than left optimistic: an earlier draft of the README said `--doctor`
+prints where the settings file lives. It does not, so the sentence now says what is true (the path
+is the documented one, or what `ANIMETEXT_SETTINGS_PATH` says).
