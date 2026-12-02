@@ -647,6 +647,25 @@ def _hf_download(repo_id: str, filename: str, token: Optional[str] = None, tqdm_
             "huggingface_hub not installed.",
             {"hint": INSTALL_HINT, "reason": str(exc)},
         ) from exc
+    # A cached copy is used before the hub is asked about it — but only when there is no
+    # token to ask with. `hf_hub_download` always resolves the revision first, and on a
+    # GATED repo that request needs a credential: with none, it returns 401 even when the
+    # file is sitting complete in the cache. So the state that should need nothing looks
+    # exactly like the state that needs a token, and gets told to go get one.
+    #
+    # `local_files_only=True` answers from the cache and never opens a socket. If the file
+    # is not there it raises, and we fall through to the network call below, which produces
+    # the real refusal (with the steps) rather than hiding one. With a token nothing changes:
+    # revalidation still happens, so an upstream update is still picked up.
+    if not token:
+        try:
+            return hf_hub_download(
+                repo_id=repo_id, repo_type="model", filename=filename,
+                local_files_only=True,
+            )
+        except Exception:  # noqa: BLE001 - a cache miss is expected; the call below reports
+            pass
+
     return hf_hub_download(
         repo_id=repo_id, repo_type="model", filename=filename,
         token=token, tqdm_class=tqdm_class,
