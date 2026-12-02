@@ -46,6 +46,20 @@ def _device_arg(text: str) -> str:
     return text
 
 
+def _mib_arg(text: str) -> int:
+    """A mebibyte count for `--min-free-vram`: a number, and a sane one."""
+
+    try:
+        value = int(str(text).strip().replace(",", ""))
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a whole number of MiB, got {text!r}") from None
+    if not 0 <= value <= MIN_FREE_VRAM_MB_MAX:
+        raise argparse.ArgumentTypeError(
+            f"MiB must be in [0, {MIN_FREE_VRAM_MB_MAX}] "
+            f"({MIN_FREE_VRAM_MB_MAX // 1024} GiB), got {value}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
@@ -79,6 +93,11 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument("--iou", metavar="F", type=_threshold_arg, help="IOU threshold [0..1] (default 0.35)")
     gui.add_argument("--score", metavar="F", type=_threshold_arg, help="score/confidence threshold [0..1] (default 0.05)")
     gui.add_argument("--device", metavar="DEV", type=_device_arg, help="OCR device: auto|cpu|cuda|cuda:N")
+    gui.add_argument("--min-free-vram", metavar="MB", type=_mib_arg,
+                     help="with --device auto: how much VRAM must still be free on the card "
+                          "after the OCR model is loaded for it to be chosen (default 1024). "
+                          "Too little and auto takes the CPU and says why; an explicit "
+                          "--device cuda is never overruled, only warned about")
     gui.add_argument("--mock", action="store_true", help="use fake engines (no downloads; development/demo)")
     # Mutually exclusive, not last-one-wins: a harness that passes both is asking two different
     # questions, and silently believing the second one is how a benchmark lies.

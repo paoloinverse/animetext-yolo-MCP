@@ -392,6 +392,19 @@ class ControlPanel(QWidget):
         self.device_combo.setEditable(True)          # cuda:2 on a box with more GPUs
         form.addRow("Device", self.device_combo)
 
+        # Room to leave on the card, because "there is a GPU" and "the GPU has room for the
+        # model" are different questions (P14.2). Shown next to Device for that reason: the
+        # two fields are read together, and this one is why `auto` sometimes says cpu.
+        self.min_free_spin = QSpinBox(box)
+        self.min_free_spin.setRange(0, 65536)
+        self.min_free_spin.setSingleStep(256)
+        self.min_free_spin.setSuffix(" MB")
+        self.min_free_spin.setToolTip(
+            "Memory that must still be free on the GPU after the model is loaded.\n"
+            "auto picks the GPU only when this much is left over; an explicit cuda is\n"
+            "used anyway, with the shortfall in the log. 0 always uses the GPU.")
+        form.addRow("Min free VRAM", self.min_free_spin)
+
         self.patches_combo = QComboBox(box)
         self.patches_combo.addItems(PATCH_BUDGETS)
         form.addRow("Max patches", self.patches_combo)
@@ -584,6 +597,7 @@ class ControlPanel(QWidget):
             if index >= 0:
                 self.model_combo.setCurrentIndex(index)
             self.device_combo.setCurrentText(config.ocr.device)
+            self.min_free_spin.setValue(int(config.ocr.min_free_vram_mb))
             self.patches_combo.setCurrentText(str(config.ocr.max_patches))
             self.batch_spin.setValue(int(config.ocr.batch_size))
             self.tokens_spin.setValue(int(config.ocr.max_new_tokens))
@@ -615,6 +629,7 @@ class ControlPanel(QWidget):
         out.detection.iou_threshold = round(float(self.iou_spin.value()), 2)
         out.detection.score_threshold = round(float(self.score_spin.value()), 2)
         out.ocr.device = self.device_combo.currentText().strip() or "auto"
+        out.ocr.min_free_vram_mb = int(self.min_free_spin.value())
         text = self.patches_combo.currentText()
         out.ocr.max_patches = "auto" if text == "auto" else int(text)
         out.ocr.batch_size = int(self.batch_spin.value())

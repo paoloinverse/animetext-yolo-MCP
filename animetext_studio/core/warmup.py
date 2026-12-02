@@ -348,10 +348,15 @@ def engine_factory(config: AppConfig, *, mock: bool = False,
     """
 
     def build(device: str) -> Any:
+        from ..engines.detection import provider_for_device
         from .pipeline import engines_from_config
 
         cfg = replace(config, ocr=replace(config.ocr, device=device))
-        return engines_from_config(cfg, mock=mock, hf_token=hf_token, provider=device)
+        # `cuda:1` is a device, not a provider: ONNX_MODE has no index, so the detector is
+        # asked for CUDA and the OCR engine for that card. Handing it the raw string used to
+        # be an INVALID_ARGUMENT from a sweep row that looked perfectly reasonable.
+        return engines_from_config(cfg, mock=mock, hf_token=hf_token,
+                                   provider=provider_for_device(device))
 
     return build
 

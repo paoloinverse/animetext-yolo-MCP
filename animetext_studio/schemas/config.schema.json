@@ -111,6 +111,12 @@
     },
     "normalize_nfkc": {
      "type": "boolean"
+    },
+    "min_free_vram_mb": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65536,
+     "description": "Headroom that must still be free on a CUDA device after the OCR model is loaded for 'device: auto' to choose it. What the model needs is measured from the weights on disk plus an allowance for activations and the CUDA context, so this key is only the margin left over for the desktop, the detector and the allocator. Additive on purpose: a 1.2 document without it uses the default. 0 means the model alone is enough. An explicit 'cuda' or 'cuda:N' is never refused - it warns and proceeds."
     }
    }
   },

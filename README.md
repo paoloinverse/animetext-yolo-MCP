@@ -5,7 +5,7 @@ a PySide6 window a human can watch, a headless CLI that prints one JSON document
 server an agent can drive. Every door moves the *same* state; nothing forks.
 
 **Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP> · **Release:**
-[`v0.2.3`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.3)
+[`v0.2.4`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.4)
 
 A clone carries **no model weights and no scans** — `python scripts/fetch_models.py` builds
 the bundle, and `animetext-studio --doctor` then says whether this machine can run it.
@@ -112,10 +112,34 @@ pip install -e ".[gui,detect,ocr,mcp]"
 animetext-studio --device cuda:1 --model-status   # the report says what is actually there
 ```
 
-`ocr.device: "auto"` (the default) picks `cuda:0` when torch sees a usable device and `cpu`
-when it does not — and says so in `get_status` / the document, so a device that lies is
-impossible. Asking for `cuda:7` when there are two cards is an `ENGINE_LOAD_FAILED` with the
-visible-device count, not a silent fall-back.
+`ocr.device: "auto"` (the default) picks `cuda:0` when torch sees a usable device **with room
+on it**, and `cpu` otherwise — and says so in `get_status` / the document / the GUI status
+line, so a device that lies is impossible. Asking for `cuda:7` when there are two cards is an
+`ENGINE_LOAD_FAILED` with the visible-device count, not a silent fall-back.
+
+**Room, not just presence.** A device that exists and is 97 % full is not a usable device, so
+`auto` measures free memory (`torch.cuda.mem_get_info`, which counts what *other* processes
+hold — a local model server, a game, a second browser) and compares it against what this model
+will cost: the weights on disk, scaled by the dtype asked for, plus an allowance for
+activations and the CUDA context. What must still be free afterwards is
+`ocr.min_free_vram_mb` (default 1024). When it does not fit, `auto` loads on the CPU and the
+status line says so in full:
+
+```
+[!] ocr on cpu: 0.4 GiB free of 24.0 GiB on cuda:0 (torch.mem_get_info):
+    ~1.4 GiB needed plus 1.0 GiB of margin, short by 2.0 GiB
+```
+
+That number is the same one the `CUDA out of memory` traceback would have carried, delivered
+before the load instead of after it. If the card is released afterwards, nothing is stale:
+`Generate` re-checks, and `--device cuda` asks for the card by name — which the app never
+overrules, only warns about, and a CUDA failure after that warning repeats the numbers.
+
+**The device is live.** The field in the GUI's OCR panel, `--device`, `ocr.device` in the
+config and MCP `set_config` are one setting for **both** engines: choosing `cpu` also takes the
+detector off the ONNX CUDA execution provider, and a model already loaded on a device you have
+just left is released rather than kept. `cuda:1` asks the OCR engine for card 1 and the
+detector for *a* CUDA device, since ONNX Runtime's provider list has no room for an index.
 
 ### The `dghs-imgutils` wrinkle
 
@@ -430,13 +454,14 @@ animetext-studio [flags]            # default action: the GUI
 | Flag | Default | Meaning |
 |---|---|---|
 | `--help` | — | this table, in the terminal, exit 0 |
-| `--version` | — | `animetext-studio 0.2.3` — the app version, which is also the MCP `serverInfo.version` |
+| `--version` | — | `animetext-studio 0.2.4` — the app version, which is also the MCP `serverInfo.version` |
 | `--config PATH` | — | load a config document (CLI flags still win) |
 | `--image PATH` | — | page to load at startup |
 | `--model NAME` | `yolo12m_animetext` | detection variant |
 | `--iou F` | `0.35` | NMS IoU threshold |
 | `--score F` | `0.05` | confidence threshold |
-| `--device DEV` | `auto` | `auto` · `cpu` · `cuda` · `cuda:N` |
+| `--device DEV` | `auto` | `auto` · `cpu` · `cuda` · `cuda:N` — both engines, not just OCR |
+| `--min-free-vram MB` | `1024` | with `auto`: VRAM that must still be free on the card afterwards for it to be chosen. Too little and `auto` takes the CPU **and says why**; an explicit `--device cuda` is warned about, never overruled |
 | `--mock` | off | deterministic fake engines |
 | `--preload` | off | load the weights **and** run one throwaway inference, so the first real page is not 2–3× slower |
 | `--preload-off` | off | no warm-up anywhere in this run — the cold baseline, named (mutually exclusive with `--preload`) |
@@ -457,7 +482,7 @@ animetext-studio [flags]            # default action: the GUI
 | `--verify-weights` | — | read the detection weights off the **disk** (not the hub's index), print the verdict and exit; 0 ready, 12 not — downloads nothing |
 | `--repair-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
 | `--no-weights-check` | off | skip the startup weights check when the GUI opens |
-| `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
+| `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, **the free VRAM on the card `ocr.device` points at and whether the model fits there**, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
 | `--dump-default-config` | — | print the built-in defaults and exit |
 | `--validate-config PATH` | — | validate a document, print `{valid, errors, warnings}`, exit 2 if invalid |
 | `--export-config PATH` | — | write the resolved config (defaults + file + CLI) |
@@ -569,7 +594,8 @@ defaults, and `--verbose` lists what was defaulted — an old file is never a re
 | `detection.iou_threshold` | `0.35` | 0–1 | NMS |
 | `detection.score_threshold` | `0.05` | 0–1 | deliberately permissive; the GUI's **Recommended** sets the repo's F1-optimal value |
 | `detection.allow_dynamic` | `false` | | keeps aspect ratio, **and** loads the variant's `.pt` instead of `.onnx` (~2× slower, a few boxes' difference) |
-| `ocr.device` | `auto` | `auto` · `cpu` · `cuda` · `cuda:N` | never reports a device it does not have |
+| `ocr.device` | `auto` | `auto` · `cpu` · `cuda` · `cuda:N` | never reports a device it does not have; **live**, and it decides the ONNX provider too (`cpu` means no CUDA execution provider anywhere) |
+| `ocr.min_free_vram_mb` | `1024` | 0–65536 | headroom that must still be free on the card after the OCR model is loaded for `auto` to take it. What the model needs is measured from the weights on disk, so this is only the margin left over |
 | `ocr.max_patches` | `auto` | `auto` · 128 · 192 · 256 · 384 · **512** | Hayai's patch budget; `auto` routes per crop. 512 is the long-text tier |
 | `ocr.batch_size` | `16` | 1–512 | crops per OCR batch (the GUI exposes 1–64) |
 | `ocr.max_new_tokens` | `128` | 1–1024 | raise it when blocks carry `⚠` |
@@ -689,6 +715,11 @@ Measured on `examples/sample_page.png` (900×1300, 12 blocks), **CPU only**, no 
   148.8 images/s against `auto`'s 92.0 and gives up ~0.2 composite points (98.61 vs 98.84)
   and roughly 1.8 CER points.
 * **Batch size** trades memory for wall time on the OCR stage; 16 is a sane CPU default.
+* **Min free VRAM** (default 1024 MB) is the room the card must still have after the OCR model
+  is loaded for `auto` to take it. Raise it when something else lives on the card — a model you
+  left warm, a browser with hardware acceleration on — and `auto` will say `cpu` with the
+  numbers instead of failing mid-load. `0` means always take the GPU. Named `cuda` is never
+  overridden, only warned about.
 * **`unload_engines` frees the objects, not the RSS.** A warm `yolo12m` on CPU costs about
   975 MB; unloading returns 191–244 MB and the rest stays with the process until it exits.
   That is the allocator and torch, not a leak — the test suite pins the measured floor
@@ -723,6 +754,8 @@ upstream behaviour, drafted as issues in [`docs/UPSTREAM.md`](docs/UPSTREAM.md).
 | Non-Japanese text looks worse than Japanese | Japanese was trained on real pages; zh/ko/en on synthetic data | expect it; verify on your own pages before trusting a threshold |
 | Labels are boxes-of-doom (□□□) | no CJK font on the system | install one (`fonts-noto-cjk`). The canvas uses the Qt UI font; the **exported PNG** looks for `NotoSansCJK` at its known paths and falls back to DejaVu, which has no Japanese glyphs |
 | First page is much slower than the rest | cold engines | `--preload` / `warm_engines`; `--warm-devices cpu,cuda` says what cold costs on this machine |
+| `ocr on cpu` although the machine has a GPU | `auto` measured the card and it had no room | the status line carries the numbers; free the card and press Generate again, or lower `ocr.min_free_vram_mb`, or name the card with `--device cuda` |
+| `CUDA out of memory` on load | something else took the room between the measurement and the load | `--min-free-vram 2048`; `--device cpu` to stop asking; `nvidia-smi` to see who is holding it |
 | Memory does not come back after `unload_engines` | allocator floor, not a leak | see [Performance notes](#performance-notes) |
 | A config key is ignored | typo or a key from a newer version | `--validate-config FILE` lists it; `--verbose` prints every warning |
 

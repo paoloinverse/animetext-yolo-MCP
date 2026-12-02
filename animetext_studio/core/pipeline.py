@@ -180,18 +180,49 @@ def engines_from_config(config: AppConfig, *, mock: bool = False,
 
         token = os.environ.get(config.hf.token_env) or None
 
+    # P14: `ocr.device` is the device the *app* runs on, so it also decides the ONNX
+    # provider unless a caller named one (`--warm-devices` and the demo tool do). An
+    # explicit `--device cpu` that left the detector on the CUDA EP was half an answer.
+    if provider is None:
+        from ..engines.detection import provider_for_device
+
+        provider = provider_for_device(config.ocr.device)
+
     return PipelineEngines(
         DetectionEngine(hf_token=token, hf_cache_dir=config.paths.hf_cache_dir,
                         provider=provider, models_dir=config.paths.models_dir,
-                        offline=config.paths.offline),
+                        offline=config.paths.offline,
+                        min_free_vram_mb=config.ocr.min_free_vram_mb),
         OcrEngine(device=config.ocr.device, models_dir=config.paths.models_dir,
-                  offline=config.paths.offline),
+                  offline=config.paths.offline,
+                  min_free_vram_mb=config.ocr.min_free_vram_mb),
     )
 
 
 # ---------------------------------------------------------------------------
 # Progress translation
 # ---------------------------------------------------------------------------
+
+def _say(progress: Optional[ProgressCallback], message: str) -> None:
+    """One line to whoever is watching this run, whatever shape their sink is in.
+
+    `apply_device_settings` is called with the page bar from inside a run and with a bare
+    callback from anywhere else, and a status sentence must never be the thing that breaks a
+    page — so both shapes are tried and neither is allowed to raise.
+    """
+
+    if progress is None:
+        return
+    emit = getattr(progress, "emit", None)
+    try:
+        if callable(emit):
+            emit("load_ocr", 0.0, message)
+        else:
+            progress("load_ocr", 0.0, message)
+    except Exception:                                       # noqa: BLE001 - a status line
+        pass
+
+
 
 class _Bar:
     """Page-level progress: translate engine stages into one monotonic 0..100 bar."""
@@ -240,6 +271,41 @@ class Pipeline:
         self.config = config or AppConfig.default()
         self.ocr_enabled = ocr_enabled
 
+    def apply_device_settings(self, progress: Optional[ProgressCallback] = None) -> list[str]:
+        """Make the engines agree with the config's device before work is done on them (P14).
+
+        `ocr.device` was documented as a live key and never was one: the engine pair is built
+        once at startup, `Generate` rebuilt only this Pipeline, and the engine kept the device
+        string it was constructed with. So a dropdown moved to `cpu` still ran the model on the
+        GPU. Every door that can change the device — the GUI, MCP `set_config`, `--device` —
+        ends in a run, so the reconciliation lives here, on the job worker: releasing a torch
+        model is exactly the sort of work that must not happen on the GUI thread.
+
+        Idempotent, and a string compare when nothing moved. Returns the sentences it said, so
+        a caller that wants them on its own status line can have them.
+        """
+        from ..engines.detection import provider_for_device as device_provider
+
+        said: list[str] = []
+        wanted = str(self.config.ocr.device or "auto")
+        for engine, argument in ((self.ocr, wanted),
+                                 (self.detection, device_provider(wanted))):
+            setter = getattr(engine, "set_device", None)
+            if not callable(setter):
+                continue                            # fakes and stubs carry no device
+            try:
+                sentence = setter(argument)
+            except StudioError:
+                raise                               # a bad device string is the caller's bug
+            except Exception as exc:                # noqa: BLE001 - never lose a run to a retarget
+                sentence = f"[{getattr(engine, 'name', 'engine')}] could not retarget the " \
+                           f"device: {exc}"
+                _ = sentence
+            if sentence:
+                said.append(sentence)
+                _say(progress, sentence)
+        return said
+
     # -- entry points ------------------------------------------------------
 
     def run_file(self, path: Union[str, Any], *, progress: Optional[ProgressCallback] = None,
@@ -287,6 +353,7 @@ class Pipeline:
         bar = _Bar(progress, cancel_event)
         started = time.monotonic()
         cfg = self.config
+        self.apply_device_settings(bar)      # P14: the device in the config is the device used
 
         # 1. detect -------------------------------------------------------
         floor = int(cfg.pipeline.min_box_area_px)
@@ -402,6 +469,7 @@ class Pipeline:
         bar = _Bar(progress, cancel_event)
         started = time.monotonic()
         cfg = self.config
+        self.apply_device_settings(bar)      # P14: a re-read honours the device too
         floor = max(1, int(cfg.pipeline.min_box_area_px))
         by_id = {block.id: block for block in result.blocks}
 

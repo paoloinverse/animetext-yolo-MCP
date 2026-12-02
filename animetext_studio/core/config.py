@@ -60,11 +60,18 @@ LOG_CAPACITY_DEFAULT = 200
 #: can actually use a bigger budget — asking for 512 on a small crop is legal and a no-op.
 MAX_PATCHES_CHOICES: tuple[Union[str, int], ...] = ("auto", 128, 192, 256, 384, 512)
 
+#: Bounds for `ocr.min_free_vram_mb` (P14.2). 0 does not mean "no limit": it means
+#: "the model alone is enough" — free memory must still cover the estimate, with nothing
+#: left over. The switch that turns the measurement off is `--device cuda`, which asks for
+#: the GPU by name and is never overruled.
+MIN_FREE_VRAM_MB_DEFAULT = 1024
+MIN_FREE_VRAM_MB_MAX = 65_536
+
 #: Integer-valued config fields. JSON Schema counts `16.0` as a valid integer, so the
 #: native validator accepts integral floats too and `_normalise()` rewrites them to
 #: real ints on load; without this the published schema and the app disagree (D22).
 _INT_FIELDS: dict[str, tuple[str, ...]] = {
-    "ocr": ("batch_size", "max_new_tokens", "crop_padding_px"),
+    "ocr": ("batch_size", "max_new_tokens", "crop_padding_px", "min_free_vram_mb"),
     "pipeline": ("min_box_area_px",),
     "gui": ("zoom_percent",),
     "mcp": ("port", "log_capacity"),
@@ -119,6 +126,11 @@ class OcrConfig:
     max_new_tokens: int = 128
     crop_padding_px: int = 2
     normalize_nfkc: bool = False
+    #: P14.2: how much VRAM must still be free on a CUDA device *after* the OCR model is
+    #: loaded for `device: auto` to choose it. What the model itself needs is measured from
+    #: the weights on disk (core.vram), not guessed here; this is the headroom left for the
+    #: desktop, the detector and the allocator. An explicitly named `cuda` is never refused.
+    min_free_vram_mb: int = MIN_FREE_VRAM_MB_DEFAULT
 
 
 @dataclass
@@ -380,6 +392,8 @@ def validate_config_dict(
     _check_int(errors, "ocr.max_new_tokens", get("ocr", "max_new_tokens", o.max_new_tokens), 1, 1024)
     _check_int(errors, "ocr.crop_padding_px", get("ocr", "crop_padding_px", o.crop_padding_px), 0, 64)
     _check_bool(errors, "ocr.normalize_nfkc", get("ocr", "normalize_nfkc", o.normalize_nfkc))
+    _check_int(errors, "ocr.min_free_vram_mb",
+               get("ocr", "min_free_vram_mb", o.min_free_vram_mb), 0, MIN_FREE_VRAM_MB_MAX)
 
     p = PipelineConfig()
     _check_enum(errors, "pipeline.reading_order", get("pipeline", "reading_order", p.reading_order), READING_ORDERS)
@@ -684,6 +698,7 @@ def cli_overrides(args: Any) -> dict[str, Any]:
     put("detection", "iou_threshold", getattr(args, "iou", None))
     put("detection", "score_threshold", getattr(args, "score", None))
     put("ocr", "device", getattr(args, "device", None))
+    put("ocr", "min_free_vram_mb", getattr(args, "min_free_vram", None))
     put("mcp", "host", getattr(args, "mcp_host", None))
     put("mcp", "port", getattr(args, "mcp_port", None))
     transport = getattr(args, "mcp_transport", None)

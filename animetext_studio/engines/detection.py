@@ -43,6 +43,7 @@ from typing import Any, Optional
 
 from PIL import Image
 
+from ..core import vram
 from ..core.config import KNOWN_MODELS
 from ..core.model_store import (
     GITHUB_TOKEN_URL, HF_TOKEN_HELP, HF_TOKEN_URL, ModelStore, describe_hf_token,
@@ -85,6 +86,19 @@ def configure_onnx_provider(provider: Optional[str] = None) -> None:
         os.environ.pop("ONNX_MODE", None)
     else:
         os.environ["ONNX_MODE"] = provider
+
+
+#: The device string the app carries (`auto|cpu|cuda[:N]`) to the ONNX Runtime provider
+#: name the detector takes. The index is dropped on purpose: ONNX_MODE has no way to name
+#: a card, so `cuda:1` asks for "a CUDA device" here and for card 1 in the OCR engine.
+#: Anything else (tensorrt, coreml, openvino, directml) passes through untouched.
+def provider_for_device(device: str) -> str:
+    text = str(device or "auto").strip() or "auto"
+    if text == "cpu":
+        return "cpu"
+    if text == "cuda" or text.startswith("cuda:"):
+        return "cuda"
+    return text
 
 
 def configure_offline(offline: bool) -> None:
@@ -837,8 +851,12 @@ class DetectionEngine(BaseDetectionEngine):
         models_dir: Optional[str] = None,
         offline: bool = False,
         listing_timeout: float = LISTING_TIMEOUT_SECONDS,
+        min_free_vram_mb: int = 1024,
     ) -> None:
         super().__init__(backend="onnxruntime", device=provider or "auto")
+        self._provider = provider or "auto"
+        self._min_free_vram_mb = max(0, int(min_free_vram_mb))
+        self._decision: Optional[Any] = None
         self._repo_id = repo_id
         self._hf_token = hf_token
         self._store = ModelStore(models_dir, offline=offline)
@@ -857,6 +875,75 @@ class DetectionEngine(BaseDetectionEngine):
     def model_store(self) -> ModelStore:
         """The on-premises bundle this engine resolves weights from (D26)."""
         return self._store
+
+    @property
+    def requested_provider(self) -> str:
+        """The ONNX Runtime provider this engine was asked to use (`auto` = decide here)."""
+        return self._provider
+
+    @property
+    def device_decision(self) -> Optional[Any]:
+        """The last room-on-the-device measurement, or None while nothing has been measured."""
+        return self._decision
+
+    def set_device(self, device: str) -> Optional[str]:
+        """Take the app's device choice (`auto|cpu|cuda[:N]`) as this engine's provider (P14).
+
+        The GUI's Device field and `--device` are one request about where inference happens, so
+        they reach the detector as well: `cpu` means the CUDA execution provider is not used at
+        all, which is the difference between a GPU being free and a GPU being free. ONNX_MODE
+        cannot name a card, so `cuda:1` asks the detector for *a* CUDA device and the OCR engine
+        for card 1 — the same split `--warm-devices` already made.
+        """
+        return self.set_provider(provider_for_device(device))
+
+    def set_provider(self, provider: Optional[str]) -> Optional[str]:
+        """Retarget the ONNX Runtime provider. Returns the sentence when it changed.
+
+        The provider is process state read when a session is *opened*, so a change only reaches
+        sessions opened afterwards: an open session is closed rather than quietly left running
+        where it was. That costs the next page a session open, and it is precisely what asking
+        for another device means.
+        """
+        wanted = str(provider or "auto").strip() or "auto"
+        configure_onnx_provider(wanted)                 # validates; raises on a name it lacks
+        with self._lock:
+            if wanted == self._provider:
+                return None                             # the common case: nothing moved
+            previous, held = self._provider, sorted(self._loaded)
+            self._provider = wanted
+            self._device = wanted
+            self._decision = None
+            if held:
+                self._unload_locked()
+                return (f"detection provider: {previous} -> {wanted}; closed {len(held)} "
+                        f"session(s) opened on {previous} so the change takes effect")
+            return f"detection provider: {previous} -> {wanted}"
+
+    def _measure_room(self, weights_path: Any) -> Optional[Any]:
+        """Is there room on the CUDA device the ONNX provider would take? None if unmeasured.
+
+        Only consulted when the provider would actually reach for the GPU (`auto` on a box with
+        a CUDA EP, or an explicit `cuda`), and never one that imports torch: the detector runs
+        without it. A CUDA EP grabs an arena of its own, which is why an `auto` that cannot pay
+        is sent to the CPU here too — the same decision the OCR engine makes, from the same
+        measurement, so the two halves cannot disagree about what the card looked like.
+        """
+        mode = (os.environ.get("ONNX_MODE") or "auto").strip().lower()
+        if mode in ("", "cpu"):
+            return None                                  # nothing will touch the device
+        explicit = mode not in ("auto",)
+        decision = vram.measure("cuda", weights_path=weights_path, dtype="auto",
+                                margin_bytes=self._min_free_vram_mb * vram.MIB)
+        self._decision = decision
+        if decision.measured and not decision.use_cuda:
+            if explicit:
+                return decision                          # asked for CUDA by name: warn, proceed
+            configure_onnx_provider("cpu")               # the self-chosen path may be overruled
+            self._provider = "cpu"
+            self._device = "cpu"
+            return decision
+        return decision if decision.measured else None
 
     def set_hf_token(self, token: Optional[str]) -> bool:
         """Take a token typed into the panel, and drop the variant list it could not fetch.
@@ -1165,8 +1252,10 @@ class DetectionEngine(BaseDetectionEngine):
                 report(progress, "load_model", 100, f"{model_name} already loaded")
                 return
             self._state = EngineState.LOADING
+            weights_path: Any = None
             try:
                 bundled = self._store.detection_file(model_name, "model.onnx")
+                weights_path = bundled
                 if bundled is not None:
                     # On-premises weights: no network, no token, no cache to warm (D26).
                     report(progress, "load_model", 10, f"{model_name}: on-premises weights")
@@ -1176,8 +1265,8 @@ class DetectionEngine(BaseDetectionEngine):
                     report(progress, "download", 0, f"{model_name}: model.onnx")
                     tqdm_class = _progress_tqdm(progress) if progress is not None else None
                     try:
-                        _hf_download(self._repo_id, f"{model_name}/model.onnx",
-                                     token=self._token(), tqdm_class=tqdm_class)
+                        weights_path = _hf_download(self._repo_id, f"{model_name}/model.onnx",
+                                                    token=self._token(), tqdm_class=tqdm_class)
                     except Exception as exc:
                         raise _classify(exc, f"{self._repo_id}/{model_name}/model.onnx")
                     for aux in ("model_type.json", "threshold.json"):
@@ -1185,6 +1274,13 @@ class DetectionEngine(BaseDetectionEngine):
                             _hf_download(self._repo_id, f"{model_name}/{aux}", token=self._token())
                         except Exception:
                             pass  # optional metadata; imgutils tolerates absence
+                # P14: a CUDA execution provider takes an arena of its own, so the room on the
+                # card is checked before the session opens and the answer is said out loud.
+                room = self._measure_room(weights_path)
+                if room is not None and not room.use_cuda:
+                    report(progress, "load_session", 10,
+                           f"[!] {model_name}: {room.reason}"
+                           + ("" if room.warn_only else " -- opening the session on the CPU"))
                 report(progress, "load_session", 90, f"{model_name}: opening ONNX session")
                 yolo = self._ensure_yolo()
                 opener = getattr(yolo, "_open_model", None)
@@ -1197,7 +1293,8 @@ class DetectionEngine(BaseDetectionEngine):
                         self._open_failed(model_name, bundled, exc, progress)
                 self._loaded.add(model_name)
                 self._state = EngineState.READY
-                self._detail = ""
+                self._detail = ("" if room is None or room.use_cuda else
+                                f"{room.reason}{' (warned only)' if room.warn_only else ' (session on cpu)'}")
                 report(progress, "load_model", 100, f"{model_name} ready")
             except Exception as exc:
                 self._state = EngineState.ERROR

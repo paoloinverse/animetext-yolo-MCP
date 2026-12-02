@@ -2000,3 +2000,81 @@ temporary directory and asserts the same thing. Also caught in passing: a stray 
 object.
 
 1478 became 1493 passing, 0 failing. `v0.2.3` is the release for the operator's 3.14 machine.
+
+## P14 - the device was a constructor argument wearing a live-config label (2026-12-01)
+
+Live report after v0.2.3: OCR runs the moment the GPU is freed, but on a card that is nearly
+full `auto` still chose CUDA and died, and choosing `cpu` in the GUI's Device dropdown changed
+nothing. Both were measured here before anything was touched.
+
+**Measured first** (`probe_device.py`): the engine pair is built once at startup
+(`build_manager` -> `engines_from_config`) and `MainWindow.run_now` rebinds only the `Pipeline`.
+So `ocr.device` was written by the dropdown, by `--device` and by MCP `set_config`, while the
+already-built engine kept answering with the device it was constructed with: after moving the
+dropdown to `cpu`, `ocr._requested_device` was still `auto` and `_resolve_device()` still
+returned `cuda:0`. `RESTART_REQUIRED_KEYS` and the README both promise `device` is live, so this
+was a broken contract, not a missing feature. The memory policy, meanwhile, was all of
+`torch.cuda.device_count() > 0`: free memory was never consulted, so a card held by another
+process still counted as available, and there was no failover. `core/memory.py` measures RSS;
+`core/vram.py` existed only as an unwired draft left by the crashed session, which is what
+turned out to be recoverable here.
+
+**Device, honoured (P14.1).** `OcrEngine.set_device()` and `DetectionEngine.set_provider()` (plus
+a `set_device()` that maps a device string through `provider_for_device`) are the door the
+promise needed: validate, retarget, and release a model sitting on a device the operator has just
+left. `Pipeline.apply_device_settings()` calls both at the top of `run()` and `reocr_blocks()`,
+on the job worker (unloading a torch model is not GUI-thread work), idempotent so the hot path
+costs two string comparisons, and it returns the sentences so a caller can put them on its own
+status line. `engines_from_config` derives the ONNX provider from `ocr.device` when the caller
+did not name one, so `--device cpu` means no CUDA execution provider anywhere; and
+`--warm-devices cuda:1` stopped being an `INVALID_ARGUMENT` on the way, because
+`provider_for_device` drops the index that ONNX_MODE has no way to express.
+
+**Room, measured (P14.2).** `core/vram.py` is finished and wired. `need_for()` sizes a model from
+the weights actually on disk (`.safetensors`/`.bin`/`.pt`/`.onnx`), scaled by the dtype asked for
+against the dtype the checkpoint header says it stored, plus an allowance for activations and the
+CUDA context. `plan()` weighs that against free memory; `measure()` asks the question once; the
+margin left over is the new `ocr.min_free_vram_mb` (default 1024, added the way
+`paths.weights_local` was added, so 1.2 documents stay valid). Free memory comes from
+`torch.cuda.mem_get_info` when a torch is in play, because it counts what other processes hold,
+which is the whole point, and from `nvidia-smi` otherwise. `auto` takes the CPU when it does not
+fit and says so with the numbers. An explicit `cuda` is never overruled, only warned about:
+"asked for cuda, got cpu" is the lie this project has refused since Part 3.
+
+**And when the moment moves after the measurement:** a load that runs out of memory on a device
+chosen by `auto` releases the device and loads on the CPU once, reporting both attempts;
+`device_fallback` keeps what was rescued. An explicit `cuda` still fails with the numbers.
+
+**Visible where it is decided.** `status().detail`, `plan()`, `ocr.device_reason` / `vram_note`,
+the load-time progress line (so the GUI status bar and the MCP activity log both carry the
+sentence) and `--verbose`'s OCR-plan line. `examples/config.default.json` was regenerated and was
+found to be stale on the way: it had never gained `weights_local`.
+
+27 tests in `tests/test_p14_device.py`: the margin arithmetic, the four device strings, the OOM
+failover both ways, retarget-after-load, a run pushing the config device into both engines, the
+ONNX provider gate, the doctor's five verdicts on a fabricated card, and the panel carrying the
+margin in and back out. 1493 became **1520 passing, 1 skipped** (`accelerate` is not installed
+here), 0 failing.
+
+**The two deferred items, closed in the same round.** The operator asked for what had been left
+open, and both were worth having: `--doctor` now carries a `vram` line — measured free of total on
+the card `ocr.device` points at, what this snapshot is expected to cost at the requested dtype,
+the margin in force, and a verdict — through `check_vram()` calling the same `vram.plan()` the
+engines call, so the report and the load cannot disagree about what the card looked like. It comes
+from `Probes.gpu_memory`, which is `nvidia-smi` only: the doctor's rule that it never imports a
+backend still holds, and a card it cannot measure is reported as unmeasurable rather than assumed
+roomy. `ocr.min_free_vram_mb` gained a spin box on the OCR card under Device, because "there is a
+GPU" and "the GPU has room" are read together; it round-trips through `apply_config`/
+`collect_into` like every other control, and its tooltip states the rule in three lines.
+
+Left open on purpose: the ONNX CUDA provider's memory arena is untouched, because imgutils opens
+that session, not us — the margin we control is measured against what is already free, which
+covers the case that bit.
+
+## v0.2.4 released
+
+The device round: the chosen device is honoured live by both engines, `auto` fails over to CPU on
+a measured shortfall instead of on a hope, and the numbers behind both decisions are in the report
+(`--doctor`, `status().detail`, `plan()`, the progress line, `--verbose`). New `core/vram.py`, new
+`ocr.min_free_vram_mb` (config, `--min-free-vram`, MCP `set_config`, GUI), no restart required.
+**1520 passed, 1 skipped, 0 failed.** Pushed as `main` with tag `v0.2.4`.

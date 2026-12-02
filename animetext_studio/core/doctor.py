@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import vram
 from .config import AppConfig, MODEL_PRESETS
 from .model_store import (
     MANIFEST_NAME, ModelStore, discover_token_file, resolve_manifest_files,
@@ -140,6 +141,17 @@ class Probes:
     token_file: Callable[[], Optional[Path]] = discover_token_file
     env: Callable[[str], Optional[str]] = os.environ.get
     font_face: Callable[[], tuple[Optional[str], bool]] = _font_face
+    #: Free/total device memory as `(free, total)` bytes, or None when there is nothing to
+    #: say. `nvidia-smi` and nothing heavier: the doctor's rule is that it never imports a
+    #: backend, and this is the one number about the GPU that a doctor cannot get from
+    #: metadata. What the *device* has free covers every process, which is the case that
+    #: bites — a card another program filled is still a card torch happily chooses.
+    gpu_memory: Callable[[int], Optional[tuple[int, int]]] = lambda index: _gpu_memory(index)
+
+
+def _gpu_memory(index: int) -> Optional[tuple[int, int]]:
+    info = vram.probe_nvidia_smi(index=index)
+    return (info.free_bytes, info.total_bytes) if info is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +326,24 @@ class Context:
 
     def font_face(self) -> tuple[Optional[str], bool]:
         found = _ask(lambda: self.probes.font_face())
-        return found if isinstance(found, tuple) else (None, False)
+        found = found if isinstance(found, tuple) else (None, False)
+        return found
+
+    def gpu_memory(self, index: int = 0) -> Optional[tuple[int, int]]:
+        """Free/total bytes on one CUDA device, from `nvidia-smi`; None when unmeasurable."""
+
+        found = _ask(lambda: self.probes.gpu_memory(int(index)))
+        if not isinstance(found, (tuple, list)) or len(found) != 2:
+            return None
+        try:
+            return int(found[0]), int(found[1])
+        except (TypeError, ValueError):
+            return None
+
+    def ocr_weights_dir(self) -> Optional[Path]:
+        """The bundled OCR snapshot directory when it is on disk (sizes the VRAM estimate)."""
+
+        return _ask(lambda: self.store.ocr_dir() if self.store.has_ocr_snapshot() else None)
 
     def python_version(self) -> tuple[int, ...]:
         version = _ask(lambda: tuple(self.probes.python_version()))
@@ -521,7 +550,49 @@ def check_torch(ctx: Context) -> list[Finding]:
                            f"nvidia-smi at {nvidia_smi}; whether torch and ONNX can use it is "
                            "measured by --warm-devices cpu,cuda",
                            data={"nvidia_smi": nvidia_smi}))
+        out.extend(check_vram(ctx, device))
     return out
+
+
+def check_vram(ctx: Context, device: str) -> list[Finding]:
+    """Whether the GPU the OCR engine is pointed at has room for the model (P14.2).
+
+    The engine makes this decision itself from the same measurement, so the report and the
+    load cannot disagree: free memory on the device across *all* processes, what this
+    snapshot is expected to cost at the requested dtype, and the margin the operator asked
+    to keep (`ocr.min_free_vram_mb`). A card another program filled used to be chosen
+    silently and then refuse the weights halfway through; the line below is what the
+    operator sees before that ever happens, and the same words `--verbose` and the status
+    bar get.
+    """
+
+    ocr = ctx.config.ocr
+    index = vram.device_index(device)
+    info = ctx.gpu_memory(index)
+    if info is None:
+        return [Finding("vram", SKIP if not device.startswith("cuda") else WARN,
+                        "device memory could not be measured on this machine",
+                        "", None,
+                        {"requested_device": device})]
+    view = vram.VramInfo(info[0], info[1], "nvidia-smi", index)
+    weights = ctx.ocr_weights_dir()
+    margin = int(getattr(ocr, "min_free_vram_mb", 0) or 0) * vram.MIB
+    decision = vram.plan(view, vram.need_for(weights, getattr(ocr, "dtype", "auto")),
+                         margin, explicit=str(device).startswith("cuda"))
+    wanted = str(device) != "cpu"          # nothing needs the card, so nothing is wrong
+    fits = decision.use_cuda
+    hint = ""
+    code: Optional[ErrorCode] = None
+    if not fits and wanted:
+        hint = ("free the memory (unload whatever else is holding it), set ocr.device to "
+                "cpu, or lower ocr.min_free_vram_mb if you know the model will fit")
+        code = ErrorCode.ENGINE_LOAD_FAILED
+    return [Finding("vram", OK if (fits or not wanted) else WARN,
+                    f"{view.describe()}; {decision.reason}", hint, code,
+                    {"requested_device": device, "free_bytes": view.free_bytes,
+                     "total_bytes": view.total_bytes, "need_bytes": decision.need_bytes,
+                     "margin_bytes": decision.margin_bytes, "fits": fits,
+                     "measured": decision.measured})]
 
 
 def check_doors(ctx: Context) -> list[Finding]:
