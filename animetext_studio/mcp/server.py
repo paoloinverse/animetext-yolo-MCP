@@ -85,8 +85,15 @@ def security_warnings(config: McpConfig) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def build_mcp_server(service: StudioService, *, name: str = APP_NAME,
-                     version: str = __version__) -> Any:
-    """An `MCPServer` with all tools and resources bound to `service`."""
+                     version: str = __version__,
+                     profile: Optional[str] = None) -> Any:
+    """An `MCPServer` with tools and resources bound to `service`.
+
+    `profile` overrides `mcp.profile` when the caller is not a session on the other side of a
+    socket: the documentation catalog lists every tool whoever is connected, because it is
+    documentation rather than a surface. Nothing else should pass it — the config decides what
+    a remote session may see.
+    """
     try:
         from mcp.server.mcpserver import MCPServer
     except ImportError as exc:                                  # pragma: no cover - mcp<2
@@ -98,7 +105,22 @@ def build_mcp_server(service: StudioService, *, name: str = APP_NAME,
         ) from exc
 
     server = MCPServer(name=name, version=version, instructions=SERVER_INSTRUCTIONS)
-    register_tools(server, service)
+    hidden = register_tools(server, service, profile=profile)
+    if hidden:
+        # Say what is not there and why, twice: in the log for the operator sitting at the
+        # machine, and in the instructions so a session does not go hunting for `list_models`
+        # and read an unknown-tool error as a malfunction. Hiding the surface silently would
+        # trade a cluttered tool list for a mysterious one.
+        note = (f"\n\nThis server runs the simple profile: {len(hidden)} operator-only tools "
+                f"(model management, config editing, canvas control, saving to a local path) "
+                f"are not exposed — those are the operator's settings, not your decisions. "
+                f"Engines build themselves on first use; just send an image.")
+        try:
+            server.instructions = (getattr(server, "instructions", None) or "") + note
+        except Exception:  # noqa: BLE001 - a refusal to take instructions is cosmetic
+            pass
+        print(f"[mcp] profile=simple: withheld {len(hidden)} operator-only tool(s): "
+              f"{', '.join(hidden)}", file=sys.stderr)
     register_resources(server, service)
     # P8.4: argument-validation and unknown-tool failures happen inside the SDK, before any
     # handler of ours runs. The middleware is what makes them answer with the same
@@ -235,7 +257,7 @@ class StudioServer:
 
     def catalog(self) -> dict[str, Any]:
         """The tool/resource catalog, built from the live server object."""
-        server = self._mcp or build_mcp_server(self._service)
+        server = self._mcp or build_mcp_server(self._service, profile=self._config.profile)
         return tool_catalog(server, transport=self.transport, host=self._config.host,
                             port=self._config.port or self._port, resources=RESOURCE_CATALOG,
                             version=__version__)
@@ -254,7 +276,9 @@ class StudioServer:
                               f"Unknown MCP transport {self._config.transport!r}.",
                               {"known": ["streamable-http", "stdio", "none"]})
 
-        self._mcp = build_mcp_server(self._service)
+        # The profile is applied here and only here: this is the server a session on the
+        # other side of a socket reaches. Servers built in-process keep every tool.
+        self._mcp = build_mcp_server(self._service, profile=self._config.profile)
         self._error = None
         self._ready.clear()
         if self._config.transport == "streamable-http":
@@ -454,7 +478,9 @@ def catalog_document(service: Optional[StudioService] = None) -> dict[str, Any]:
     file fails.
     """
     service = service or StudioService(_throwaway_manager())
-    return tool_catalog(build_mcp_server(service), resources=RESOURCE_CATALOG,
+    # The catalog describes the whole server, so it is built `full`: a document about what
+    # exists must not shrink to whatever one profile happens to expose.
+    return tool_catalog(build_mcp_server(service, profile="full"), resources=RESOURCE_CATALOG,
                         version=__version__)
 
 

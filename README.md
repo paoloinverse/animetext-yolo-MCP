@@ -611,8 +611,35 @@ defaults, and `--verbose` lists what was defaulted — an old file is never a re
 | `mcp.enabled` | `true` | | the GUI serves MCP by default · **restart** |
 | `mcp.transport` | `streamable-http` | `streamable-http` · `stdio` · `none` | **restart** |
 | `mcp.host` / `mcp.port` | `127.0.0.1` / `8765` | | non-loopback warns at startup, louder without a token · **restart** |
+| `mcp.profile` | `full` | `simple` · `full` — which tools a session is shown (see below). Operator-side: no tool may change it |
 | `mcp.auth_token` | `null` | | the **only** secret in the document; `--redact-secrets` on export · **restart** |
 | `mcp.log_capacity` | `200` | 10–10000 | the activity ring / `log://mcp`; live, no restart |
+
+### Two surfaces: `mcp.profile`
+
+Twenty-one tools is noise for "OCR this scan". **`simple`** registers eight — `get_status`,
+`load_image`, `run_pipeline`, `reocr_blocks`, `get_result`, `get_annotated_image`, `cancel_job`,
+`reset` — which is the whole job: send a scan, read it, take the JSON back. What is withheld, and
+why: model management (`list_models`, `warm_engines`, `unload_engines`) makes an agent study and
+prime a machine it is only visiting, when engines already build themselves on first use and fetch
+their own weights; the four config tools let a session across a socket rewrite local settings;
+`save_result` writes to a path on *this* machine, which means nothing in a sandbox once the same
+JSON arrives from `get_result`; `set_overlay_visible`, `set_zoom` and `highlight_block` drive a
+canvas no agent can see; `detect` is stage 1 of a pipeline whose point is the text. A session on the
+reduced surface is *told* it is, in its instructions — it is not left to discover the gap and call
+it a malfunction.
+
+Withheld means hidden, not secret: **`full`** registers all twenty-one. Refused in **both** profiles
+is a patch touching `weights.hf_token`, `mcp.auth_token` or `mcp.profile` (nested and dotted forms
+alike), and the refusal names where each key does belong. No tool has ever taken a token as an
+argument — `set_config` was the only way one could reach this box, and it no longer can. A credential
+belongs to the panel, `$HF_TOKEN`, a token file or `--hf-token`: typed once by a human, not pasted
+into a session whose transcript will repeat it.
+
+The default is still `full`, because one registry currently serves both the remote session and the
+window's own bridge — flipping the default would strip the local panel of its canvas and save tools.
+Opt in with `{"mcp": {"profile": "simple"}}` until that split lands.
+
 | `paths.hf_cache_dir` | `null` | | `null` = HF default (`HF_HOME`) |
 | `paths.last_image_dir` / `paths.export_dir` | `null` | | remembered by the file dialogs |
 | `paths.models_dir` | `null` | | `null` = `$ANIMETEXT_MODELS_DIR` or `<package>/models` |

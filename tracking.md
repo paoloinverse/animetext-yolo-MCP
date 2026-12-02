@@ -2196,3 +2196,40 @@ tree clean afterwards, twice.
 One claim was removed rather than left optimistic: an earlier draft of the README said `--doctor`
 prints where the settings file lives. It does not, so the sentence now says what is true (the path
 is the documented one, or what `ANIMETEXT_SETTINGS_PATH` says).
+
+## 2026-12-02 — simple MCP profile; a cached model no longer needs a token
+
+**The bug another session found.** Detection raised `GatedRepoError`/401 with the weights on disk,
+and the report's diagnosis was wrong in an instructive way: `du` showed 44K for the repo directory
+because huggingface_hub keeps the real bytes in a shared blob store (`hub/blobs/<prefix>/<sha256>`)
+reached through symlinks, which `du` does not follow. The weights were complete (80,709,725 B).
+What was actually broken: `_hf_download` asked the hub to resolve a revision *before* consulting the
+cache, and on a gated repo that request needs a credential — so "cached, needs nothing" and "absent,
+needs a token" arrived as one identical error. Fix (9cef3ba): with no token, answer from the cache
+first (`local_files_only=True`, which never opens a socket); a miss falls through to the network and
+the real refusal. With a token nothing changes, so upstream updates are still fetched. OCR has done
+this since P13; detection has now caught up.
+
+**Simple profile.** 21 tools is noise for "OCR this scan". `mcp.profile` chooses the surface:
+`simple` = 8 (status / load / run / reocr / result / annotated / cancel / reset), `full` = all 21.
+Withheld names are returned by `register_tools`, logged at start, and disclosed to the session in
+its instructions rather than left as a silent absence. A patch touching `weights.hf_token`,
+`mcp.auth_token` or `mcp.profile` is refused in **both** profiles (nested *and* dotted), naming where
+each key belongs. No tool ever took a token as an argument — `set_config` was the only route in, and
+it no longer leads anywhere.
+
+**Deliberately not shipped: the default flip.** One registry serves both the remote session and the
+local window's bridge, so defaulting to `simple` strips the panel of `set_zoom` / `save_result` /
+`set_config` on startup; I ran it that way for ten minutes and the GUI suite objected five ways.
+Default stays `full`, opt-in via `{"mcp": {"profile": "simple"}}`. **To flip it:** give the bridge its
+own full-registered server (or gate per connection rather than per server), then change the default —
+`tests/test_mcp_profile.py` already pins both directions, so the flip is a one-line change under test.
+
+**Also fixed here:** a new config field must exist in *three* places or the two validators disagree —
+dataclass, `config.schema.json`, and native `_check_enum`. The randomised-walk parity test caught that
+I had added it to only the first two, which is exactly the hole that let a bogus OCR device through.
+
+**Still open:** `--mcp-profile` CLI flag (config file only today); README's MCP section vs reality;
+the two Python environments (`unsloth-tmp`, the 3.14 venv) remain an invitation for an import to come
+from the wrong one — `TestImportSeam` passes under one combination and fails under another, which is a
+defect we own rather than weather.

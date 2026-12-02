@@ -47,6 +47,7 @@ KNOWN_MODELS: tuple[str, ...] = tuple(MODEL_PRESETS)
 
 READING_ORDERS = ("score", "top_to_bottom", "manga_rtl")
 ZOOM_MODES = ("fit", "percent")
+MCP_PROFILES = ("simple", "full")
 MCP_TRANSPORTS = ("streamable-http", "stdio", "none")
 
 #: Bounds for `mcp.log_capacity` (the activity log / `log://mcp` ring buffer, P8).
@@ -159,6 +160,21 @@ class McpConfig:
     #: How many recent tool calls the activity log / `log://mcp` keeps (P8). A long harness
     #: session wants more than the 200-entry ring buffer held; a memory-tight one wants fewer.
     log_capacity: int = 200
+    # "simple" exposes only the tools an agent needs to OCR a scan (eight of them); "full"
+    # exposes all twenty-one and is the default only until the registry split below lands.
+    # The withheld tools are not missing, they are the operator's defaults:
+    # model management, config editing, canvas control and saving to a path on THIS machine
+    # are not decisions an agent should be making, and each is a way for a session far away
+    # to ask the local box for something local. See `mcp/tools.py`.
+    #
+    # Operator-side only, deliberately: `set_config` refuses a patch that sets it, so a
+    # session cannot widen its own surface and then reach the two credential keys above.
+    # NOT flipped to "simple" yet, and not for want of the mode: one registry serves both the
+    # remote session and the local window's own bridge (gui/app.py hands the same server to
+    # both), so defaulting to simple would strip the panel of set_zoom / save_result /
+    # set_config on startup. The separation is the next piece of work; until then the
+    # operator opts in with {"mcp": {"profile": "simple"}} and gets the eight-tool surface.
+    profile: str = "full"
 
 
 @dataclass
@@ -447,6 +463,7 @@ def validate_config_dict(
     m = McpConfig()
     _check_bool(errors, "mcp.enabled", get("mcp", "enabled", m.enabled))
     _check_enum(errors, "mcp.transport", get("mcp", "transport", m.transport), MCP_TRANSPORTS)
+    _check_enum(errors, "mcp.profile", get("mcp", "profile", m.profile), MCP_PROFILES)
     res = ResultsConfig()
     _check_bool(errors, "results.autosave", get("results", "autosave", res.autosave))
     _check_bool(errors, "results.recall", get("results", "recall", res.recall))

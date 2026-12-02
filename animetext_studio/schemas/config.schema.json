@@ -227,6 +227,13 @@
           "minimum": 10,
           "maximum": 10000,
           "description": "Recent MCP tool calls kept in the activity log and log://mcp."
+        },
+        "profile": {
+          "enum": [
+            "simple",
+            "full"
+          ],
+          "description": "Which tools a session is shown. 'simple' (default) exposes the eight needed to OCR a scan; 'full' exposes all twenty-one, including model management, config editing and saving to a local path. Operator-side: no tool may change it. Optional in existing configs, where 'simple' applies."
         }
       }
     },

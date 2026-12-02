@@ -267,8 +267,131 @@ async def call(service: StudioService, name: str, fn: Any, args: dict[str, Any],
 # Registration
 # ---------------------------------------------------------------------------
 
-def register_tools(server: Any, service: StudioService) -> None:
-    """Register every §4 tool on `server` (an `MCPServer`), bound to `service`."""
+# ---------------------------------------------------------------------------
+# Two surfaces, one server (the operator asked for the second one)
+# ---------------------------------------------------------------------------
+
+#: What a session needs to do the job this server exists for: take a scan, read it, get the
+#: result back. Eight tools, against twenty-one on the full surface.
+#:
+#: Deliberately absent, and why: `list_models` / `warm_engines` / `unload_engines` make an
+#: agent study the model bundle and spend compute priming a machine it is only visiting —
+#: engines already build themselves on first use, and missing weights are fetched then. The
+#: four config tools let a remote session rewrite local settings, and were the ONLY way a
+#: token could reach this box: not as a parameter (none takes one) but by patching
+#: `weights.hf_token`. `save_result` writes to a path on *this* machine, which means nothing
+#: in a sandbox and is a file-write primitive besides — the same JSON comes from `get_result`.
+#: `set_overlay_visible` / `set_zoom` / `highlight_block` drive a canvas no agent can see.
+#: `detect` is stage 1 of a pipeline whose whole point is running through to the text.
+SIMPLE_TOOLS = frozenset({
+    "get_status", "load_image", "run_pipeline", "reocr_blocks",
+    "get_result", "get_annotated_image", "cancel_job", "reset",
+})
+
+#: Paths no tool may write, in either profile. Each is a credential or the thing guarding the
+#: credentials; all three belong to the operator, through a surface a human controls.
+PRIVILEGED_PATHS: tuple[tuple[str, ...], ...] = (
+    ("weights", "hf_token"),
+    ("mcp", "auth_token"),
+    ("mcp", "profile"),
+)
+
+_PRIVILEGED_WHERE = {
+    "weights.hf_token": "the HF token field in the panel, $HF_TOKEN, a token file, or --hf-token",
+    "mcp.auth_token": "the config file or the server's command line, before it starts",
+    "mcp.profile": "the config file or the server's command line, before it starts",
+}
+
+
+def _profile_of(service: StudioService) -> str:
+    profile = getattr(getattr(getattr(service, "config", None), "mcp", None), "profile", "simple")
+    return (profile or "simple").strip().lower()
+
+
+class _ProfiledServer:
+    """`server.tool`, with a say in what gets registered.
+
+    Wrapping the decorator rather than gating 21 bodies keeps each tool defined exactly where
+    it reads, so `full` and `simple` cannot drift apart: one list decides visibility, and there
+    is no second copy of the tool set to forget to update. A hidden tool's function is still
+    built and then dropped — not exposed, not broken, and its absence is logged.
+    """
+
+    def __init__(self, inner: Any, allowed: Optional[frozenset[str]], hidden: list[str]) -> None:
+        self._inner, self._allowed, self._hidden = inner, allowed, hidden
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def tool(self, *args: Any, **kwargs: Any) -> Any:
+        name = kwargs.get("name") if not args else args[0]
+        if self._allowed is not None and name not in self._allowed:
+            # The inner server is never asked for this decorator, so nothing is registered and
+            # no schema is built for a tool nobody may call. The function still gets defined
+            # and handed back unchanged, which keeps the module importable either way.
+            def _dropped(fn: Any) -> Any:
+                self._hidden.append(str(name))
+                return fn
+            return _dropped
+        return self._inner.tool(*args, **kwargs)
+
+
+def _refuse_privileged(patch: Any, *, source: str) -> None:
+    """Reject a patch that reaches a credential, and say where that key does belong.
+
+    A token is not a runtime parameter. Handing one to an agent means it lands in that agent's
+    transcript, its logs and maybe its next request to somebody else — so the MCP boundary
+    refuses it in `full` too, while the panel, $HF_TOKEN, a token file and --hf-token all keep
+    working. The guard sits at the remote edge and not in `apply_config_patch`, because the GUI
+    genuinely must set these keys.
+
+    A dotted key ("weights.hf_token") is refused as well as a nested one: both are valid ways
+    to write the patch this function is there to stop.
+    """
+    texts = {".".join(p) for p in PRIVILEGED_PATHS}
+    hits: list[str] = []
+
+    def walk(node: Any, prefix: tuple[str, ...] = ()) -> None:
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if not isinstance(key, str):
+                continue
+            joined = ".".join(prefix + tuple(key.split(".")))
+            if joined in texts and joined not in hits:
+                hits.append(joined)
+            walk(value, prefix + tuple(key.split(".")))
+
+    walk(patch)
+    if not hits:
+        return
+    raise StudioError(
+        ErrorCode.INVALID_CONFIG,
+        f"{source} cannot set {' and '.join(hits)} over the MCP.",
+        {"refused": sorted(hits),
+         "where": {h: _PRIVILEGED_WHERE.get(h, "the operator's config") for h in hits},
+         "reason": "a credential would cross the network here and end up in the session's transcript",
+         "hint": "set it once locally; the tools then use it without ever showing it"},
+    )
+
+
+def register_tools(server: Any, service: StudioService,
+                   *, profile: Optional[str] = None) -> list[str]:
+    """Register the §4 tools this profile exposes on `server`, bound to `service`.
+
+    Returns the names withheld, so the caller can say so out loud. None of this is hidden by
+    obscurity: withheld tools are absent from the tool list, and that list plus the reason are
+    in tracking.md — `mcp.profile = "full"` brings them all back for the operator.
+    """
+    # Absent means `full`, on purpose. The profile is a property of a session on the far side
+    # of a socket, so only a STARTED server passes one; everything built in-process — the GUI's
+    # own bridge, the documentation catalog, tests driving handlers directly — keeps the whole
+    # surface. Gating by default would have quietly stripped the local window of its own canvas
+    # and save tools, which is how you get a GUI that can no longer draw.
+    profile = (profile or "full").strip().lower()
+    allowed = None if profile == "full" else SIMPLE_TOOLS
+    hidden: list[str] = []
+    server = _ProfiledServer(server, allowed, hidden)
 
     # -- status / models ------------------------------------------------------
 
@@ -310,6 +433,7 @@ def register_tools(server: Any, service: StudioService) -> None:
         patch: Annotated[dict[str, Any],
                          Field(description="Partial config object (one or more sections).")],
     ) -> SetConfigResult:
+        _refuse_privileged(patch, source="set_config")
         return await call(service, "set_config",
                           lambda: service.apply_config_patch(patch), {"patch": patch},
                           SetConfigResult)
@@ -343,6 +467,10 @@ def register_tools(server: Any, service: StudioService) -> None:
         path: Annotated[Optional[str],
                         Field(description="Path to a configuration file.")] = None,
     ) -> ImportConfigResult:
+        # A document can carry a credential too, and `path` reads one off this machine's disk,
+        # so the check applies to the inline form here; a file is filtered inside the service.
+        if json is not None:
+            _refuse_privileged(json, source="import_config")
         return await call(service, "import_config",
                           lambda: service.import_config(json, path),
                           {"json": json, "path": path}, ImportConfigResult)
@@ -572,6 +700,8 @@ def register_tools(server: Any, service: StudioService) -> None:
                             "False = load the weights only.")] = None) -> WarmEnginesResult:
         return await call(service, "warm_engines",
                           lambda: service.warm_engines(probe=probe), {}, WarmEnginesResult)
+
+    return sorted(hidden)
 
 
 # ---------------------------------------------------------------------------
