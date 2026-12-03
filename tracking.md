@@ -2233,3 +2233,37 @@ I had added it to only the first two, which is exactly the hole that let a bogus
 the two Python environments (`unsloth-tmp`, the 3.14 venv) remain an invitation for an import to come
 from the wrong one — `TestImportSeam` passes under one combination and fails under another, which is a
 defect we own rather than weather.
+
+## 2026-12-03 — the cache is asked first, in our own words
+
+Reported after installing the pushed fixes: GUI and MCP both refused images with `HF_AUTH_REQUIRED`
+while OCR loaded from cache **in the same process**. That disagreement was the whole diagnosis: one
+engine checked the filesystem, the other checked paperwork.
+
+My previous fix (9cef3ba) added `local_files_only=True`, which is not what it looked like — it answers
+from huggingface_hub's *metadata*: the revision ref and per-file bookkeeping. A cache written by
+imgutils' own downloader has the snapshot symlink, the blob and all 80,709,725 bytes, and none of that
+bookkeeping; the listing call in the same terminal (`tree/main?recursive=true`) is imgutils populating
+it that way. So the offline call reported a miss, the next attempt reached the network as designed,
+and the gated repo answered 401 **for a file that was on disk the whole time**. `_weights_look_wrong`,
+`inspect_file` and `--doctor` have all described this cache correctly for weeks; the download seam was
+the last place still trusting the hub's word over the bytes.
+
+Fix: `_hf_download` consults `core/hf_cache.inspect_file()` first — walks the snapshots, follows
+shared-blob symlinks, rejects LFS pointers and undersized stubs — and returns the snapshot entry (real
+filename kept) when the disk says the file is complete. `local_files_only=True` stays as a second
+layer for caches that do carry metadata; an absent file still goes to the hub, because every first run
+is that case; a pointer still falls through rather than being handed to onnxruntime.
+
+**Behaviour change worth stating:** the disk check now runs before the token check, so with a token
+present a cached weight file is used **without revalidation**. Auto-updating weights was traded for
+not refusing to run at all; updates are explicit from here (`--fetch-models`, or the panel's Fetch
+button). That matches how OCR already resolved its repository.
+
+Tests: 5 new, and the fake Hub only ever fails *one* way — by being called. Production cache shape
+(blob symlink + no refs/) resolves offline; snapshot name preserved over anonymous blob; a 19-byte
+sidecar is not rejected by the weight floor; LFS pointer goes to the hub; absent file goes to the hub.
+Suite: 1570 passed, 1 pre-existing failure (`TestImportSeam`, torch/torchvision split — open item).
+
+**Process lesson:** `__version__` still said 0.2.4 across three commits of fixes, so neither side could
+tell from the status line which build was running. Bump with the next release and say so in the commit.

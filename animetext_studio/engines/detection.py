@@ -647,16 +647,35 @@ def _hf_download(repo_id: str, filename: str, token: Optional[str] = None, tqdm_
             "huggingface_hub not installed.",
             {"hint": INSTALL_HINT, "reason": str(exc)},
         ) from exc
-    # A cached copy is used before the hub is asked about it — but only when there is no
-    # token to ask with. `hf_hub_download` always resolves the revision first, and on a
-    # GATED repo that request needs a credential: with none, it returns 401 even when the
-    # file is sitting complete in the cache. So the state that should need nothing looks
-    # exactly like the state that needs a token, and gets told to go get one.
+    # The disk is asked first, and in our own words rather than the hub's.
     #
-    # `local_files_only=True` answers from the cache and never opens a socket. If the file
-    # is not there it raises, and we fall through to the network call below, which produces
-    # the real refusal (with the steps) rather than hiding one. With a token nothing changes:
-    # revalidation still happens, so an upstream update is still picked up.
+    # Two separate ways to have the bytes and still be refused, both reported from real runs:
+    #
+    # 1. `hf_hub_download` resolves the revision before it looks at the cache, and on a GATED
+    #    repo that resolution is a credentialed request. With no token it returns 401 whether
+    #    or not the file is on disk, so "cached, needs nothing" and "absent, needs a token"
+    #    arrive as one error telling you to fetch a credential you do not need.
+    #
+    # 2. Even `local_files_only=True` answers from *bookkeeping*, not from bytes: it wants the
+    #    cache's revision ref and per-file metadata. A cache written by imgutils' own downloader
+    #    — which lists the repo tree rather than calling `hf_hub_download`, exactly as in the
+    #    trace of the run this fixes — has the snapshot symlinks and the 80 MB of content and
+    #    none of that paperwork. So the file is there, the offline call reports a miss, the next
+    #    call goes to the network, and the gated repo answers 401. `--doctor` and the fetch gate
+    #    have described this cache correctly for weeks (`core/hf_cache.py` exists because of it);
+    #    this is the download seam finally agreeing with them.
+    from ..core import hf_cache                        # lazy, like every heavy import here
+    try:
+        state = hf_cache.inspect_file(repo_id, filename)   # walks the tree; opens no socket
+    except OSError:                                      # a strange tree is the hub's problem to solve
+        state = None
+    if state is not None and state.usable:
+        # The snapshot entry keeps the real name (`model.onnx`), which some loaders read; the
+        # blob behind it is the content, shared-blob layouts included.
+        for candidate in (state.link, state.blob):
+            if candidate is not None and os.path.isfile(candidate):
+                return str(candidate)
+
     if not token:
         try:
             return hf_hub_download(
