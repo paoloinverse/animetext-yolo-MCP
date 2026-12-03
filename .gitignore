@@ -105,3 +105,10 @@ p8t.txt
 
 # local backup copies kept on purpose during P13; not repository content
 p13-backup-*/
+
+# Credential plumbing created by an agent or a script during a session. Never committed:
+# the push helper holds a live token, and push protection is what caught it in 0.2.5.
+.git-creds
+.git-credentials
+.askpass.sh
+.tagmsg

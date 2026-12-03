@@ -5,7 +5,7 @@ a PySide6 window a human can watch, a headless CLI that prints one JSON document
 server an agent can drive. Every door moves the *same* state; nothing forks.
 
 **Repository:** <https://github.com/paoloinverse/animetext-yolo-MCP> · **Release:**
-[`v0.2.4`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.4)
+[`v0.2.5`](https://github.com/paoloinverse/animetext-yolo-MCP/releases/tag/v0.2.5)
 
 A clone carries **no model weights and no scans** — `python scripts/fetch_models.py` builds
 the bundle, and `animetext-studio --doctor` then says whether this machine can run it.
@@ -234,7 +234,8 @@ nothing that can go stale behind its own metadata. Switching the setting fetches
 on; it does not move what is already in the cache, and `weights_gate.migrate_to_local_dir` does
 that on request, reporting every file it touches.
 
-`--model-status` answers *what is on disk*; `--doctor` answers *whether this machine can run it*,
+`--model-status` answers *what is on disk*; `--doctor` answers *whether this machine can run it*, including the two lines that took two debugging rounds to ask for — `weights run` and `ocr run` say **which source each engine would load its weights from right now** (the bundle, the Hub cache, or a fetch), with the commit verified for the pinned OCR snapshot. They are read off the filesystem, so they stay correct for a cache that has the bytes but not huggingface_hub's paperwork — the case where a gated repo answers 401 for a file that is already there. `absent + no token` and `absent + `paths.offline`` are told apart, because one repair is a credential and the other is a copy
+
 and it is the one command to run before filing a bug — it names the two `dghs-imgutils` behaviours
 that make a healthy-looking install fail ([`docs/UPSTREAM.md`](docs/UPSTREAM.md)). It is read-only
 and offline by construction: it never installs, never downloads, never writes, and it never
@@ -454,7 +455,7 @@ animetext-studio [flags]            # default action: the GUI
 | Flag | Default | Meaning |
 |---|---|---|
 | `--help` | — | this table, in the terminal, exit 0 |
-| `--version` | — | `animetext-studio 0.2.4` — the app version, which is also the MCP `serverInfo.version` |
+| `--version` | — | `animetext-studio 0.2.5` — the app version, which is also the MCP `serverInfo.version` |
 | `--config PATH` | — | load a config document (CLI flags still win) |
 | `--image PATH` | — | page to load at startup |
 | `--model NAME` | `yolo12m_animetext` | detection variant |

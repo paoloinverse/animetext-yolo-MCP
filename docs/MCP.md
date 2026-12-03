@@ -1,5 +1,14 @@
 # MCP — remote control with visual confirmation
 
+**Version.** This document is current for **v0.2.5** (schema versions: config `1.2`, result
+`1.2`). The transcripts in §4 and the catalogue in §6 were **captured on v0.2.4** and keep that
+version inside them — `app_version` in the JSON, `serverInfo.version` in the handshake — because a
+capture is evidence about one build and restating its bytes to match a newer one destroys exactly
+that. Where behaviour has moved since, it is called out at the point rather than silently edited
+into the transcript; the tool list here still matches `--dump-catalog`, which is what
+`test_docs_mcp_md_matches_the_catalog` holds it to.
+
+
 AnimeText Studio is an MCP **server**. An agent (Claude Desktop, Claude Code, `mcp run`, or
 90 lines of Python) can load a page, run detection and OCR, read the JSON back, and move the
 viewer — while the person sitting at the machine watches the same widgets move that their own

@@ -2267,3 +2267,31 @@ Suite: 1570 passed, 1 pre-existing failure (`TestImportSeam`, torch/torchvision 
 
 **Process lesson:** `__version__` still said 0.2.4 across three commits of fixes, so neither side could
 tell from the status line which build was running. Bump with the next release and say so in the commit.
+
+## 2026-12-03 — `--doctor` answers "would it run without a network?", and the release catches up
+
+Two new findings, one per engine: **`weights run`** and **`ocr run`**. Each says *which source would
+answer right now* — the bundle, the Hub cache (walked, not asked), or a fetch — with sizes, and tells
+apart `absent + no token` (a credential is the repair) from `absent + paths.offline` (nothing will be
+fetched; that is a FAIL, not a warning). Read off the filesystem, so they stay correct for exactly the
+cache shape that fooled us: bytes present, huggingface_hub's paperwork absent.
+
+**A test caught a flaw in the check itself.** `hf_cache.inspect_file(..., revisions=(OCR_REVISION,))`
+will report *complete* from any snapshot of that file — so `ocr run` was about to claim offline
+readiness from **a different commit of the same repo**. The pin is the whole point of asking, so the
+check now verifies the path actually runs through `snapshots/<OCR_REVISION>/`: other commits are named
+as another model wearing this one's name. A diagnostic that has to be read is not allowed to be
+cheerful.
+
+Severities stayed at four (ok/warn/fail/skip): `--json` publishes that vocabulary, so "will fetch on
+first use" is reported as OK with the network stated in the message rather than as an invented fifth
+state. My first draft used a `NOTE` constant that does not exist — py_compile cannot see that, only a
+run can, which is the argument for running the real door rather than reading it.
+
+**Version 0.2.5** (pyproject + `__init__`), tagged. Version drift was part of why this debugging round
+took as long as it did: three commits of fixes shipped under a status line that still said 0.2.4, so
+neither side could tell which build was in front of them. `docs/MCP.md` now opens with provenance —
+current for v0.2.5, transcripts keep the version they were captured on, bytes never restated to match.
+
+Tests: 8 new (`tests/test_p16_doctor_offline_run.py`), including both sides of the revision pin. Suite:
+**1578 passed**, one pre-existing failure (`TestImportSeam`, torch/torchvision split — still open).

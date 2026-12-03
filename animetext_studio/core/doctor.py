@@ -688,6 +688,137 @@ def check_doors(ctx: Context) -> list[Finding]:
     return out
 
 
+def check_offline_run(ctx: Context) -> list[Finding]:
+    """Would the next page load with no network at all — and if not, what exactly is missing (P16).
+
+    Two debugging rounds went into finding that this question had no answer anywhere in the app. A
+    gated repo answers 401 for weights that are on disk whenever a seam asks the hub's *metadata*
+    instead of the filesystem, so "it failed" could not distinguish "go get a token" from "copy the
+    files" — and one of those is wasted work you cannot undo. This check consults the same two sources
+    the engine consults, in the engine's order: the on-premises bundle first, then the Hub cache walked
+    directory by directory (`core/hf_cache`, which asks the disk what it holds rather than what the hub
+    was told). It opens no socket and never reads a token's value — only whether one is held, since
+    that decides whether a missing file means a download or a dead end.
+
+    The OCR weights are pinned to a revision, so they are checked against it: a cache holding some
+    other commit of the same repo is not this model and is not reported as ready.
+    """
+    from . import hf_cache
+    from .types import DETECTION_REPO, OCR_REPO, OCR_REVISION
+
+    out: list[Finding] = []
+    model = (ctx.config.detection.model or "yolo12m_animetext").strip()
+    offline_mode = bool(ctx.store.offline)
+    token_held = bool(ctx.hf_token)
+
+    # -- detection: bundle, then the Hub cache, in the order the engine resolves ------------------
+    bundled = None
+    try:
+        bundled = ctx.store.detection_file(model, "model.onnx")
+    except Exception:  # noqa: BLE001 - a diagnostic never becomes the problem
+        bundled = None
+    cached = None
+    try:
+        cached = hf_cache.inspect_file(DETECTION_REPO, f"{model}/model.onnx")
+    except OSError:
+        cached = None
+
+    data = {"variant": model, "offline_mode": offline_mode, "token_held": token_held}
+    if bundled is not None and bundled.is_file():
+        size = bundled.stat().st_size
+        data.update(source="bundle", path=str(bundled), bytes=size)
+        out.append(Finding("weights run", OK,
+                           f"detection would load {model} from the bundle at {bundled} "
+                           f"({size:,} bytes); no network, no token", None, None, data))
+    elif cached is not None and cached.usable:
+        data.update(source="hub-cache", path=str(cached.blob or cached.link), bytes=cached.size)
+        out.append(Finding("weights run", OK,
+                           f"detection would load {model} offline from the Hub cache "
+                           f"({cached.size:,} bytes, complete); this path uses no token and opens "
+                           f"no socket", None, None, data))
+    else:
+        data.update(source="none", path=None,
+                    bytes=(cached.size if cached is not None else 0),
+                    cache_state=(cached.state if cached is not None else "unknown"))
+        repair = (f"copy {model} into the bundle, or fetch it: python scripts/fetch_models.py "
+                  f"--variant {model}")
+        if offline_mode:
+            out.append(Finding(
+                "weights run", FAIL,
+                f"detection cannot run: {model} is in neither the bundle nor the Hub cache, and "
+                f"paths.offline is on so nothing will be fetched", repair,
+                ErrorCode.MODEL_NOT_FOUND, data))
+        elif token_held:
+            out.append(Finding(
+                "weights run", OK,
+                f"detection would fetch {model} from {DETECTION_REPO} on the first page: it is in "
+                f"neither the bundle nor the Hub cache (a token is held, so it can)", repair, None, data))
+        else:
+            out.append(Finding(
+                "weights run", WARN,
+                f"detection cannot run yet: {model} is in neither the bundle nor the Hub cache, and "
+                f"no HF token is held to fetch it from a gated repo",
+                f"accept the terms at https://huggingface.co/{DETECTION_REPO} and provide a Read "
+                f"\"hf_\" token ($HF_TOKEN or --hf-token) — or run offline with local weights: "
+                f"{repair}", ErrorCode.HF_AUTH_REQUIRED, data))
+
+    # -- ocr: the pinned revision, or nothing ------------------------------------------------------
+    try:
+        ocr_bundled = ctx.store.has_ocr_snapshot()
+    except Exception:  # noqa: BLE001
+        ocr_bundled = False
+    if ocr_bundled:
+        out.append(Finding("ocr run", OK,
+                           f"ocr would load from the bundle; no network, no token", None, None,
+                           {"source": "bundle"}))
+        return out
+
+    needed = ("model.safetensors", "config.json")
+    states = []
+    try:
+        states = [hf_cache.inspect_file(OCR_REPO, name, revisions=(OCR_REVISION,))
+                  for name in needed]
+    except OSError:
+        states = []
+
+    # `inspect_file` reports what the tree holds; asked for a revision it cannot resolve locally it
+    # still finds *a* snapshot of that file. The pin is the point of this check, so verify the bytes
+    # came from the pinned commit: the cache stores them under snapshots/<commit>/..., and the pin is
+    # already a commit hash. Anything else is another model wearing this one's name, and saying
+    # "offline ready" about it would be the false assurance this whole line exists to remove.
+    def at_pinned_revision(state) -> bool:
+        if not state.usable:
+            return False
+        where = str(state.link or state.blob or "")
+        return f"/{OCR_REVISION}/" in where or f"/{OCR_REVISION[:12]}" in where
+
+    ready = bool(states) and all(at_pinned_revision(s) for s in states)
+    total = sum(s.size for s in states)
+    ocr_data = {"revision": OCR_REVISION[:12], "checked": list(needed),
+                "bytes": total, "states": [s.state for s in states]}
+    if ready:
+        out.append(Finding("ocr run", OK,
+                           f"ocr would load offline from the Hub cache at revision "
+                           f"{OCR_REVISION[:12]} ({total:,} bytes across "
+                           f"{len(needed)} checked files); this path uses no token", None, None,
+                           ocr_data))
+    else:
+        absent = [s.filename for s in states if s.state == "absent"]
+        wrong_commit = [s.filename for s in states if s.usable and not at_pinned_revision(s)]
+        detail = ("the cache holds none of them" if states and len(absent) == len(states) else
+                  f"the cache holds {', '.join(wrong_commit)} at a different commit, and ocr is "
+                  f"pinned to {OCR_REVISION[:12]}" if wrong_commit else
+                  f"{', '.join(s.filename for s in states if not s.usable)} are "
+                  f"{[s.state for s in states if s.usable is False] or 'incomplete'}")
+        out.append(Finding(
+            "ocr run", FAIL if offline_mode else OK,
+            f"ocr would fetch from {OCR_REPO} on the first page: {detail}",
+            "python scripts/fetch_models.py --ocr" + ("" if not offline_mode
+                                                      else "  (paths.offline is off before running it)"),
+            ErrorCode.MODEL_NOT_FOUND if offline_mode else None, ocr_data))
+    return out
+
+
 def check_bundle(ctx: Context) -> list[Finding]:
     """The on-premises weights: complete, truncated, or absent. No hashing (D90)."""
     out: list[Finding] = []
@@ -849,6 +980,7 @@ DOCTOR_CHECKS: tuple[Callable[[Context], list[Finding]], ...] = (
     check_doors,
     check_results,
     check_bundle,
+    check_offline_run,
     check_token,
     check_fonts,
 )

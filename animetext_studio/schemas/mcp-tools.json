@@ -2,7 +2,7 @@
   "catalogVersion": "1.0",
   "server": {
     "name": "animetext-studio",
-    "version": "0.2.4"
+    "version": "0.2.5"
   },
   "transport": {
     "default": "streamable-http",
