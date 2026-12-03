@@ -175,6 +175,49 @@ class TestBindFields:
         assert "next start" in window.status_label.text()
 
 
+class TestTheAgentToolsetSwitch:
+    """`simple` hides the operator tools from a session; the panel must be able to ask for it.
+
+    The reason it is a control at all: an agent that meets twenty-one tools spends its context
+    choosing between them, and a README section about `mcp.profile` is not something an operator
+    finds at the moment they need it.
+    """
+
+    def test_both_toolsets_are_offered_and_the_default_is_unchanged(self, qtbot) -> None:
+        window, _ = make_window(qtbot)
+        assert window.controls.mcp_profile_value() == "full", "nobody's server changes by itself"
+        window.controls.set_mcp_profile("simple")
+        assert window.controls.mcp_profile_value() == "simple"
+
+    def test_a_config_document_fills_the_field(self, qtbot) -> None:
+        config = AppConfig.default()
+        config.mcp.profile = "simple"
+        window, _ = make_window(qtbot)
+        window.set_config(config)
+        assert window.controls.mcp_profile_value() == "simple"
+
+    def test_filling_the_field_is_not_applying_it(self, qtbot) -> None:
+        window, _ = make_window(qtbot)
+        seen = []
+        window.controls.mcp_profile_requested.connect(seen.append)
+        window.controls.set_mcp_profile("simple")
+        assert seen == [], "a config load must not restart anybody's server"
+        window.controls.mcp_profile_button.click()
+        assert seen == ["simple"]
+
+    def test_without_a_server_the_toolset_is_remembered_and_said_so(self, qtbot) -> None:
+        window, _ = make_window(qtbot)
+        assert window.apply_mcp_profile("simple") is True
+        assert window.config.mcp.profile == "simple"
+        assert "next start" in window.status_label.text()
+
+    def test_a_toolset_that_does_not_exist_is_refused_before_anything_moves(self, qtbot) -> None:
+        window, _ = make_window(qtbot)
+        assert window.apply_mcp_profile("tiny") is False
+        assert window.config.mcp.profile == "full"
+        assert "INVALID_ARGUMENT" in window.status_label.text()
+
+
 @pytest.mark.timeout(120)
 class TestRebindALiveServer:
     def test_rebind_moves_the_server_the_badge_and_the_config(self, qtbot) -> None:

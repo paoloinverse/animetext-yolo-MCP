@@ -159,7 +159,7 @@ that, so nobody has to rediscover it.
 
 | Tool | What it does | What the user sees |
 |---|---|---|
-| `load_image` | Load from `path`, from `base64_png_jpg` (≤ 64 MB), or from the clipboard (`from_clipboard`, GUI only) — exactly one of the three | the preview shows the page |
+| `load_image` | Load from `path`, from `base64_png_jpg` (≤ 64 MB), or from the clipboard (`from_clipboard`, GUI only) — exactly one of the three. `path` is read on **the machine running the server**, against that process's working directory: pass an absolute path | the preview shows the page |
 | `get_image_info` | Source, file name, width/height, sha256 of what is loaded | activity row |
 
 ### Running
@@ -455,6 +455,16 @@ is safe to generate client bindings from.
 * **Single-flight**, deliberately: no queue, so the human's own run is never deferred silently.
 * `load_image` accepts at most 64 MB of base64; `get_annotated_image` renders the current
   overlay and sends pixels as image content, never inside `structuredContent`.
+* **Paths belong to the server, not to the caller.** A relative `path` or `save_result(path=…)`
+  resolves against the app's working directory. A miss answers with `attempted`, `resolved_path`
+  and `app_cwd` in `details`, so correcting it costs one call; a successful save answers with the
+  absolute path it wrote.
+* **Overrides are sticky.** Anything passed to `run_pipeline`, `detect` or `reocr_blocks` is
+  written into the live config — the GUI shows it and every later call uses it — until something
+  changes it back (`set_config`, an imported config, or a restart).
+* **Two toolsets.** `mcp.profile = "simple"` withholds the operator-side tools from `tools/list`
+  for agents that get lost among twenty-one of them; the control panel's *MCP server → Agent
+  toolset* applies it to a running server (the harness reconnects and lists again).
 * The server binds loopback and does not encrypt. Anything beyond loopback needs a bearer
   secret and a reverse proxy — on the P8 list, together with a startup warning when the bind
   address is not loopback.

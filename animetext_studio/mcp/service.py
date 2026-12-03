@@ -591,13 +591,21 @@ class StudioService:
         return self._load_base64(b64 or "", file_name)
 
     def _load_path(self, path: str) -> dict[str, Any]:
-        if self._window is not None:
-            if not self._window.load_path(path, source="mcp-path"):
-                raise _window_failure(self._window)
-            return {"image": self._image_dict(self._window.image_info), "loaded": True}
-        from ..core.imaging import load_image
+        # A relative path is resolved by *this* process - working directory wherever the GUI was
+        # started, which is never where a harness thought it was. An error that echoes back only
+        # the string it was given leaves the client guessing (the P8 field report: it cost an
+        # agent a round trip per mistake), so every path failure carries the answer with it.
+        target = Path(str(path)).expanduser()
+        try:
+            if self._window is not None:
+                if not self._window.load_path(str(target), source="mcp-path"):
+                    raise _window_failure(self._window)
+                return {"image": self._image_dict(self._window.image_info), "loaded": True}
+            from ..core.imaging import load_image
 
-        image, info = load_image(path, source="mcp-path")
+            image, info = load_image(str(target), source="mcp-path")
+        except StudioError as exc:
+            raise _with_path_context(exc, target) from None
         self._image, self._info = image, info
         return {"image": self._image_dict(info), "loaded": True}
 
@@ -782,9 +790,12 @@ class StudioService:
             text = result.to_json()
             target.write_text(text + "\n", encoding="utf-8")
         except OSError as exc:
-            raise StudioError(ErrorCode.IO_ERROR, f"Cannot write {path}",
-                              {"reason": str(exc)}) from exc
-        return {"path": str(target), "bytes": target.stat().st_size,
+            raise _with_path_context(
+                StudioError(ErrorCode.IO_ERROR, f"Cannot write {path}", {"reason": str(exc)}),
+                target) from exc
+        # The reply says where the bytes actually went, resolved: a caller that passed a
+        # relative path should not have to guess which directory its author meant.
+        return {"path": _abs_str(target), "bytes": target.stat().st_size,
                 "block_count": result.block_count}
 
     # -- annotated image ------------------------------------------------------
@@ -983,6 +994,35 @@ class StudioService:
 _MISSING = object()
 
 
+def _abs_str(target: Path) -> str:
+    """`target` as an absolute path string, best effort (a write can fail on a bad name)."""
+    try:
+        return str(target.resolve())
+    except OSError:                                                 # noqa: PERF203 - rare
+        return str(Path.cwd() / target)
+
+
+def _path_context(target: Path) -> dict[str, Any]:
+    """What a path error always owes the caller: what was tried, where it landed, from where.
+
+    The server shares the operator's filesystem but its working directory belongs to the GUI,
+    not to whatever harness is asking. Saying so inside the failure turns "retry it absolutely"
+    into a one-call fix instead of an investigation.
+    """
+    return {"attempted": str(target),
+            "resolved_path": _abs_str(target),
+            "app_cwd": str(Path.cwd()),
+            "hint": "relative paths resolve against the app's working directory, not yours - "
+                    "retry with an absolute path"}
+
+
+def _with_path_context(exc: StudioError, target: Path) -> StudioError:
+    """`exc` again, with `_path_context` folded into its details (same code, same message)."""
+    details = dict(exc.details or {})
+    details.update(_path_context(target))
+    return StudioError(exc.code, exc.message, details)
+
+
 def default_summary(value: Any) -> str:
     """One line describing a successful result, for the dock and the status bar.
 
@@ -1002,7 +1042,11 @@ def default_summary(value: Any) -> str:
     if "app" in value and "job" in value:                             # get_status
         job = value.get("job") or {}
         state = str(job.get("state") or "idle")
-        return f"{state} {job.get('percent', 0):.0f} %" if value.get("busy") else state
+        # Say whose state this is. The stored job state outlives the job, so after one failed
+        # page a *successful* get_status used to log the bare word `error` - and every reader of
+        # `log://mcp`, human or model, counted a failure that had not just happened (P8 report).
+        return (f"job {state} {job.get('percent', 0):.0f} %"
+                if value.get("busy") else f"job {state}")
     if "zoom_mode" in value:                                          # set_zoom
         return (f"zoom {value['zoom_mode']}"
                 + (f" {value['zoom_percent']} %" if value.get("zoom_mode") == "percent" else ""))

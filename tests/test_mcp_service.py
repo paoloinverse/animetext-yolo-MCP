@@ -189,9 +189,41 @@ def test_missing_file_is_io_error_and_garbage_is_invalid_image(service, tmp_path
     with pytest.raises(StudioError) as missing:
         service.load_image(path=str(tmp_path / "nope.png"))
     assert missing.value.code is ErrorCode.IO_ERROR
+    # The failure says where it looked. A harness on the far side of a socket cannot know this
+    # process's working directory, and an error that repeats back only its own input teaches it
+    # nothing (P8 field report: "cost one failed call").
+    details = missing.value.details
+    assert details["resolved_path"] == str((tmp_path / "nope.png").resolve())
+    assert details["app_cwd"] == str(Path.cwd())
+    assert "absolute path" in details["hint"]
     with pytest.raises(StudioError) as garbage:
         service.load_image(b64=base64.b64encode(b"not an image").decode())
     assert garbage.value.code is ErrorCode.INVALID_IMAGE
+
+
+def test_a_relative_miss_is_answered_with_the_directory_it_resolved_against(service, monkeypatch,
+                                                                            tmp_path):
+    """One mistake, one call to correct: the relative path's fate is settled in the error."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "real.png").write_bytes(b"not really a png")
+    with pytest.raises(StudioError) as excinfo:
+        service.load_image(path="nope.png")
+    details = excinfo.value.details
+    assert details["attempted"] == "nope.png"
+    # `resolve()` is realpath: on platforms where the temp dir is a symlink it differs from
+    # tmp_path, so compare against the resolved form rather than the pretty one.
+    assert details["resolved_path"] == str((tmp_path / "nope.png").resolve())
+    assert Path(details["app_cwd"]).resolve() == tmp_path.resolve()
+
+
+def test_save_result_answers_with_the_absolute_path_it_wrote(service, tmp_path, monkeypatch):
+    load(service)
+    service.start_job()
+    service.wait_for_job()
+    monkeypatch.chdir(tmp_path)
+    saved = service.save_result("out/result.json")
+    assert saved["path"] == str((tmp_path / "out" / "result.json").resolve())
+    assert Path(saved["path"]).is_file()
 
 
 def test_no_image_is_a_structured_error_not_a_crash(service):
@@ -476,15 +508,20 @@ class TestDefaultSummary:
                                 "scale": 0.4}) == "zoom fit"
         assert default_summary({"overlay_visible": False, "labels_visible": True,
                                 "gui": {}}) == "overlay off, labels on"
+        # A status row names the job it is reporting on. The stored state outlives the job, so a
+        # bare `done`/`error` made a *successful* get_status read as a failed call (P8 report).
         assert default_summary({"app": "animetext-studio", "busy": False,
-                                "job": {"state": "done"}}) == "done"
+                                "job": {"state": "done"}}) == "job done"
+        assert default_summary({"app": "animetext-studio", "busy": False,
+                                "job": {"state": "error"}}) == "job error"
         assert default_summary({"ok": True, "block_id": 2, "found": True,
                                 "duration_ms": 60000,
                                 "text_preview": "決戦の前夜"}) == "block 2: 決戦の前夜"
         assert default_summary({"ok": True, "block_id": 7, "found": True,
                                 "duration_ms": 1500, "text_preview": ""}) == "block 7"
         assert default_summary({"app": "animetext-studio", "busy": True,
-                                "job": {"state": "running", "percent": 62.5}}) == "running 62 %"
+                                "job": {"state": "running",
+                                        "percent": 62.5}}) == "job running 62 %"
 
     def test_anything_else_is_silence_not_noise(self):
         from animetext_studio.mcp.service import default_summary

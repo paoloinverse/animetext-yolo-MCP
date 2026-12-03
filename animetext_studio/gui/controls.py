@@ -68,6 +68,8 @@ class ControlPanel(QWidget):
     mcp_copy_requested = Signal(str)
     #: P10.2: "Rebind" was pressed — the window moves the running server to (host, port)
     mcp_bind_requested = Signal(str, int)
+    #: Which tools a session is offered ("full" / "simple"). Applied by restarting the server.
+    mcp_profile_requested = Signal(str)
     #: P10.3: an HF token was typed in — the window hands it to the engines, never to the config
     hf_token_requested = Signal(str)
     #: A click on the one action the weights hint offers (P13.1): "finish", "retry", …
@@ -681,6 +683,7 @@ class ControlPanel(QWidget):
             # so they are filled here and `refresh_bind_hint()` says whether the running server
             # agrees with them.
             self.set_mcp_bind(config.mcp.host, config.mcp.port)
+            self.set_mcp_profile(getattr(config.mcp, "profile", "full"))
             self.set_weights_destination(config.paths.weights_local)
         finally:
             self._programmatic = False
@@ -761,11 +764,56 @@ class ControlPanel(QWidget):
         self.mcp_rebind_button.clicked.connect(self._rebind_pressed)
         form.addRow("", self.mcp_rebind_button)
 
+        # Which tools an agent is offered. `simple` exists because a small model given twenty-one
+        # tools spends its context deciding between them (the P8 field report listed sixteen it
+        # never needed, several of them actively in the way). Like the address this is a property
+        # of the server object, so it applies on Apply - not while the keys are still moving.
+        self.mcp_profile_combo = QComboBox(box)
+        self.mcp_profile_combo.addItem("All tools - operator", "full")
+        self.mcp_profile_combo.addItem("Fewer tools - simple agent", "simple")
+        self.mcp_profile_combo.setToolTip(
+            "What an MCP session is offered.\n"
+            "All tools — everything this server has: the GUI-side ones (zoom, overlay, highlight), "
+            "config import/export, engine warm/unload.\n"
+            "Fewer tools — the eight a page-reading agent needs (status, load, run, re-read, "
+            "result, save, cancel, image info); the rest are withheld from the tool list.\n"
+            "Press Apply toolset: it takes effect when the server is rebuilt, and a connected "
+            "harness sees the new list when it reconnects.")
+        form.addRow("Agent toolset", self.mcp_profile_combo)
+
+        self.mcp_profile_button = QPushButton("Apply toolset", box)
+        self.mcp_profile_button.setToolTip(
+            "Restart the MCP server offering the toolset above. The address, port and token stay "
+            "as they are; connected harnesses are dropped and reconnect.")
+        self.mcp_profile_button.clicked.connect(self._apply_profile_pressed)
+        form.addRow("", self.mcp_profile_button)
+
         self.mcp_bind_hint = QLabel("", box)
         self.mcp_bind_hint.setObjectName("hint")
         self.mcp_bind_hint.setWordWrap(True)
         form.addRow("", self.mcp_bind_hint)
         return box
+
+    # -- agent toolset ------------------------------------------------------
+
+    def mcp_profile_value(self) -> str:
+        """The toolset the field reads right now (not necessarily what a server is offering)."""
+        data = self.mcp_profile_combo.currentData()
+        return str(data or "full")
+
+    def set_mcp_profile(self, profile: str) -> None:
+        """Select the toolset for `profile` without emitting a request (filling is not applying)."""
+        wanted = str(profile or "full").strip().lower()
+        self._programmatic = True
+        try:
+            index = self.mcp_profile_combo.findData(wanted)
+            if index >= 0:
+                self.mcp_profile_combo.setCurrentIndex(index)
+        finally:
+            self._programmatic = False
+
+    def _apply_profile_pressed(self) -> None:
+        self.mcp_profile_requested.emit(self.mcp_profile_value())
 
     def mcp_bind_values(self) -> tuple:
         """(host, port) as the fields read right now — not necessarily what is bound."""

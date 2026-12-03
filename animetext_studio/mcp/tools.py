@@ -479,12 +479,20 @@ def register_tools(server: Any, service: StudioService,
 
     @server.tool(name="load_image", description=(
         "Load a page into the app from `path`, from `base64_png_jpg`, or from the desktop "
-        "clipboard (`from_clipboard`: GUI only) — exactly one of the three."),
+        "clipboard (`from_clipboard`: GUI only) — exactly one of the three. The file is read on "
+        "the machine running this server, against that machine's working directory: pass an "
+        "absolute path. If a relative one misses, the error names `resolved_path` and `app_cwd`, "
+        "so retrying correctly costs one call. Reserve base64 for a server on another host."),
         annotations=_MUTATING)
     async def load_image(
-        path: Annotated[Optional[str], Field(description="Image file on the app's machine.")] = None,
+        path: Annotated[Optional[str], Field(
+            description="Image file on the machine running this server. Give an absolute path: "
+                        "a relative one resolves against the app's working directory, not yours.")
+                        ] = None,
         base64_png_jpg: Annotated[Optional[str], Field(
-            description="PNG/JPEG/WebP bytes, base64 (a data: URL is accepted).")] = None,
+            description="PNG/JPEG/WebP bytes, base64 (a data: URL is accepted). For a server on "
+                        "another machine only; there is a decoded-size limit and the refusal "
+                        "states it in bytes.")] = None,
         from_clipboard: Annotated[bool, Field(
             description="Take the image from the desktop clipboard (needs the GUI).")] = False,
         file_name: Annotated[Optional[str],
@@ -512,7 +520,8 @@ def register_tools(server: Any, service: StudioService,
     @server.tool(name="detect", description=(
         "Stage 1 only: detect text blocks and return the boxes, skipping OCR. Runs the same "
         "single-flight job path as run_pipeline (so it is BUSY while a job is running) and "
-        "shows the boxes on the canvas. Overrides are applied to the live config."),
+        "shows the boxes on the canvas. Overrides go into the live config and STAY there: they "
+        "apply to every later run until changed back with set_config."),
         annotations=_MUTATING)
     async def detect(
         ctx: Context,
@@ -531,7 +540,8 @@ def register_tools(server: Any, service: StudioService,
         "Full run on the loaded page: detect -> order -> crop -> OCR. Returns the result "
         "document (§2.1) and, with include_annotated_image, the overlay PNG as image content. "
         "Sends MCP progress notifications while the GUI progress bar moves. Any override is "
-        "applied to the live config first, so the GUI shows what actually ran."),
+        "applied to the live config first, so the GUI shows what actually ran - and they remain "
+        "set for every later call (sticky); restore them with set_config when you are done."),
         annotations=_MUTATING)
     async def run_pipeline(
         ctx: Context,
@@ -571,8 +581,10 @@ def register_tools(server: Any, service: StudioService,
             description="Block ids to read again, e.g. [7] or [3, 7] — the ids from the result "
                         "document. Unknown ids are an INVALID_ARGUMENT listing what is available.")],
         ocr: Annotated[Optional[dict[str, Any]], Field(
-            description="OCR section overrides for this read only: max_new_tokens, "
-                        "crop_padding_px, batch_size, device, normalize_nfkc.")] = None,
+            description="OCR section overrides applied before this read: max_new_tokens, "
+                        "crop_padding_px, batch_size, device, normalize_nfkc. They are written "
+                        "into the live config and stay set afterwards - not scoped to this call.")
+                        ] = None,
         include_annotated_image: Annotated[bool, Field(
             description="Also return the annotated PNG as MCP image content.")] = False,
     ) -> RunPipelineResult:
@@ -596,8 +608,10 @@ def register_tools(server: Any, service: StudioService,
         f"The latest result document (result.schema.json, schema_version "
         f"{RESULT_SCHEMA_VERSION}); `block_ids` returns only those blocks "
         "(INVALID_ARGUMENT when none of them exist). Each block carries `flags` "
-        "(`possible_truncation`) and `contained_in` (id of the tightest larger box "
-        "covering it) — observations, never edits."),
+        "(`possible_truncation`) and `contained_in`. A block with `contained_in` set is a "
+        "fragment inside a larger box - usually the same characters again: read the outer box "
+        "once and treat the inner ones as detail, not as extra lines of text. Both are "
+        "observations, never edits to the document."),
         annotations=_READ_ONLY)
     async def get_result(
         block_ids: Annotated[Optional[list[int]],

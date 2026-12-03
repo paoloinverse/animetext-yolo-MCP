@@ -356,6 +356,7 @@ class MainWindow(QMainWindow):
         self.panel.view_changed.connect(self._apply_view_settings)
         self.panel.mcp_copy_requested.connect(self.copy_mcp_endpoint)
         self.panel.mcp_bind_requested.connect(self.apply_mcp_bind)
+        self.panel.mcp_profile_requested.connect(self.apply_mcp_profile)
         self.panel.hf_token_requested.connect(self.apply_hf_token)
         # A token typed into Access is worth checking against the disk straight away: it is
         # most likely being typed *because* the weights were refused (P13.1).
@@ -1387,6 +1388,60 @@ class MainWindow(QMainWindow):
         self._say(f"MCP could not bind {host}:{port} — "
                   f"{failure.get('message', 'the address was refused')}; "
                   f"still on {old_info.get('url') or previous[0]}:{previous[1]}")
+        return False
+
+    def apply_mcp_profile(self, profile: str) -> bool:
+        """Rebuild the running MCP server offering a different set of tools (P14).
+
+        The toolset is read once, when the server object is built, so "apply" is another
+        stop/start - the same honest mechanics as a rebind. A session already connected keeps the
+        list it was handed until it reconnects, which is what gets said: implying every client
+        just changed would be a lie about somebody else's socket.
+        """
+        from ..core.config import MCP_PROFILES
+
+        profile = str(profile or "").strip().lower()
+        if profile not in MCP_PROFILES:
+            self._on_failed(StudioError(
+                ErrorCode.INVALID_ARGUMENT, f"Unknown MCP toolset {profile!r}.",
+                {"known": sorted(MCP_PROFILES),
+                 "hint": "\"simple\" withholds the operator-only tools; \"full\" is all of them"}))
+            return False
+
+        service, server = getattr(self, "mcp_service", None), getattr(self, "mcp_server", None)
+        if service is None or server is None or not server.running:
+            self._config.mcp.profile = profile
+            self.panel.set_mcp_profile(profile)
+            self._say(f"MCP toolset set to {profile} for the next start — nothing is listening now")
+            return True
+        if self._config.mcp.profile == profile:
+            self._say(f"MCP already offers the {profile} toolset — a connected harness must "
+                      f"reconnect to see it")
+            return True
+
+        from .app import start_mcp
+
+        previous = self._config.mcp.profile
+        candidate = self.panel.collect_into(self._config)
+        candidate.mcp.profile = profile
+        server.stop()
+        new_server, info = start_mcp(service, candidate, window=self)
+        if info.get("running"):
+            self.mcp_server = new_server
+            self._config = candidate
+            self._say(f"MCP toolset is now {profile} — reconnect your harness for the new "
+                      f"tool list ({info.get('url') or ''})")
+            return True
+
+        failure = info.get("error") or {}
+        fallback = self.panel.collect_into(self._config)
+        fallback.mcp.profile = previous
+        old_server, old_info = start_mcp(service, fallback, window=self)
+        self.mcp_server = old_server if old_info.get("running") else new_server
+        if old_info.get("running"):
+            self.panel.set_mcp_profile(previous)
+        self._say(f"MCP could not switch to the {profile} toolset — "
+                  f"{failure.get('message', 'the server did not come back')}; still on {previous}")
         return False
 
     # -- the Hugging Face token (P10.3) -------------------------------------

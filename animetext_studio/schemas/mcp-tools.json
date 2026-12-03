@@ -2,7 +2,7 @@
   "catalogVersion": "1.0",
   "server": {
     "name": "animetext-studio",
-    "version": "0.2.5"
+    "version": "0.2.6"
   },
   "transport": {
     "default": "streamable-http",
@@ -79,7 +79,7 @@
     },
     {
       "name": "detect",
-      "description": "Stage 1 only: detect text blocks and return the boxes, skipping OCR. Runs the same single-flight job path as run_pipeline (so it is BUSY while a job is running) and shows the boxes on the canvas. Overrides are applied to the live config.",
+      "description": "Stage 1 only: detect text blocks and return the boxes, skipping OCR. Runs the same single-flight job path as run_pipeline (so it is BUSY while a job is running) and shows the boxes on the canvas. Overrides go into the live config and STAY there: they apply to every later run until changed back with set_config.",
       "annotations": {
         "openWorldHint": false
       },
@@ -533,7 +533,7 @@
     },
     {
       "name": "get_result",
-      "description": "The latest result document (result.schema.json, schema_version 1.2); `block_ids` returns only those blocks (INVALID_ARGUMENT when none of them exist). Each block carries `flags` (`possible_truncation`) and `contained_in` (id of the tightest larger box covering it) — observations, never edits.",
+      "description": "The latest result document (result.schema.json, schema_version 1.2); `block_ids` returns only those blocks (INVALID_ARGUMENT when none of them exist). Each block carries `flags` (`possible_truncation`) and `contained_in`. A block with `contained_in` set is a fragment inside a larger box - usually the same characters again: read the outer box once and treat the inner ones as detail, not as extra lines of text. Both are observations, never edits to the document.",
       "annotations": {
         "readOnlyHint": true,
         "idempotentHint": true,
@@ -1284,7 +1284,7 @@
     },
     {
       "name": "load_image",
-      "description": "Load a page into the app from `path`, from `base64_png_jpg`, or from the desktop clipboard (`from_clipboard`: GUI only) — exactly one of the three.",
+      "description": "Load a page into the app from `path`, from `base64_png_jpg`, or from the desktop clipboard (`from_clipboard`: GUI only) — exactly one of the three. The file is read on the machine running this server, against that machine's working directory: pass an absolute path. If a relative one misses, the error names `resolved_path` and `app_cwd`, so retrying correctly costs one call. Reserve base64 for a server on another host.",
       "annotations": {
         "openWorldHint": false
       },
@@ -1300,7 +1300,7 @@
               }
             ],
             "default": null,
-            "description": "Image file on the app's machine.",
+            "description": "Image file on the machine running this server. Give an absolute path: a relative one resolves against the app's working directory, not yours.",
             "title": "Path"
           },
           "base64_png_jpg": {
@@ -1313,7 +1313,7 @@
               }
             ],
             "default": null,
-            "description": "PNG/JPEG/WebP bytes, base64 (a data: URL is accepted).",
+            "description": "PNG/JPEG/WebP bytes, base64 (a data: URL is accepted). For a server on another machine only; there is a decoded-size limit and the refusal states it in bytes.",
             "title": "Base64 Png Jpg"
           },
           "from_clipboard": {
@@ -1433,7 +1433,7 @@
               }
             ],
             "default": null,
-            "description": "OCR section overrides for this read only: max_new_tokens, crop_padding_px, batch_size, device, normalize_nfkc.",
+            "description": "OCR section overrides applied before this read: max_new_tokens, crop_padding_px, batch_size, device, normalize_nfkc. They are written into the live config and stay set afterwards - not scoped to this call.",
             "title": "Ocr"
           },
           "include_annotated_image": {
@@ -1543,7 +1543,7 @@
     },
     {
       "name": "run_pipeline",
-      "description": "Full run on the loaded page: detect -> order -> crop -> OCR. Returns the result document (§2.1) and, with include_annotated_image, the overlay PNG as image content. Sends MCP progress notifications while the GUI progress bar moves. Any override is applied to the live config first, so the GUI shows what actually ran.",
+      "description": "Full run on the loaded page: detect -> order -> crop -> OCR. Returns the result document (§2.1) and, with include_annotated_image, the overlay PNG as image content. Sends MCP progress notifications while the GUI progress bar moves. Any override is applied to the live config first, so the GUI shows what actually ran - and they remain set for every later call (sticky); restore them with set_config when you are done.",
       "annotations": {
         "openWorldHint": false
       },
