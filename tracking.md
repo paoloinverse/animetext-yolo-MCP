@@ -2332,3 +2332,27 @@ component reports success and another fails on the same object, the bug is a sea
 * Dock **Folder…** opens the execution directory rather than the remembered dataset: the start folder comes
   from `current["directory"]`, which is empty until a page is registered as current, and otherwise falls
   back to the results root instead of the browsed folder.
+
+---
+
+## The dataset dock lists its folder, and says what has not been read (P16)
+
+Two dead-feeling panel bugs from live use, plus the marker semantics that came out of them.
+
+**`Files` on an empty dock opened a dialog.** The window almost always knows a folder — the one an
+image was just opened from, or the last one `Browse…` remembered — so the button lists that now and
+opens the dialog only when there is genuinely nothing known to list.
+**`Folder…` opened on the working directory**: wherever a terminal-launched app happened to start,
+which is a third place nobody chose. The dock takes a `set_start_folder()` hint and the window feeds
+it the same memory the input row's Browse uses, so both open where the user last was; the listed
+folder still wins over the hint, and cwd is the last resort.
+**The rows now carry state**: a page with no stored result reads `— 002.jpg`, because an unread
+folder and an empty folder used to be the same blank panel. The predicate is the store itself
+(`get()` or `find_on_disk()`), and **no store means no marks at all** — absence of evidence is not
+evidence of nothing read, and a dock that guesses would be lying in the other direction.
+
+Six tests in `tests/test_p16_dataset_dock.py`: page order over an out-of-order folder, both sides of
+the store/no-store rule, dash→tick on reading, and the dialog's start directory asserted against a
+cwd it must not use. `test_no_secret_travels_in_the_tree` also earned its keep again: it caught the
+throwaway push-helper file I left in the workspace a second time, which is now deleted and is the
+reason pushes go through a credential file outside the tree.

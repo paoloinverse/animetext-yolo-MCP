@@ -34,6 +34,10 @@ _NATURAL = re.compile(r"(\d+)")
 #: what a processed file is marked with in the list — a batch you can read at a glance
 DONE_MARK = "\u2713"
 FAILED_MARK = "\u2717"
+#: A file in the folder with no stored result yet (P16). Distinct from an empty list, because
+#: "this folder has nothing in it" and "this folder has nothing done to it yet" are different
+#: sentences, and a dock that renders both as a blank panel makes the user re-check the folder.
+PENDING_MARK = "\u2014"
 
 
 def natural_key(name: str):
@@ -72,7 +76,11 @@ class DatasetDock(QDockWidget):
     #: "write everything this session analysed" — the window owns the store (P15.3 d)
     save_all_requested = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, *, store=None) -> None:
+        # `store` is the results store, used only to annotate rows with what has already been
+        # read; it is optional so the dock stays usable (and testable) without one.
+        self._store = store
+        self._start_folder = ""
         super().__init__("Dataset", parent)
         self.setObjectName("DatasetDock")
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea
@@ -146,8 +154,9 @@ class DatasetDock(QDockWidget):
         self.list.clear()
         self._running = ""
         for path in self._paths:
-            item = QListWidgetItem(path.name, self.list)
-            item.setToolTip(str(path))
+            read = self._has_result(path)
+            item = QListWidgetItem(path.name if read else f"{PENDING_MARK} {path.name}", self.list)
+            item.setToolTip(str(path) if read else f"{path} \u2014 no stored result yet")
             item.setData(Qt.ItemDataRole.UserRole, str(path))
         self._refresh_count()
 
@@ -190,11 +199,24 @@ class DatasetDock(QDockWidget):
             return
         name = Path(str(path)).name
         base = item.text()
-        for mark in (DONE_MARK, FAILED_MARK):
+        for mark in (DONE_MARK, FAILED_MARK, PENDING_MARK):
             if base.startswith(mark):
                 base = base[len(mark):].strip()
         item.setText(f"{DONE_MARK if ok else FAILED_MARK} {name}")
         item.setToolTip(f"{'read' if ok else 'failed'}: {path}")
+
+    def _has_result(self, path) -> bool:
+        """Whether a result for this file is already stored, as the store answers it.
+
+        No store means no opinion, and an unannotated list is honest; guessing from filenames
+        would be the same lie in the other direction.
+        """
+        if self._store is None:
+            return True
+        try:
+            return bool(self._store.get(path) or self._store.find_on_disk(path))
+        except Exception:                              # a diagnostic never becomes the listing
+            return True
 
     def _item_for(self, path: Union[str, Path]) -> Optional[QListWidgetItem]:
         wanted = str(Path(str(path)))
@@ -224,8 +246,20 @@ class DatasetDock(QDockWidget):
         if self._paths:
             self.queue_requested.emit([str(p) for p in self._paths])
 
+    def set_start_folder(self, path) -> None:
+        """Where `Folder…` should open when the list itself knows nothing yet (P16).
+
+        Without this the dialog opens on the process working directory, which for an app started
+        from a terminal is wherever it happened to be launched — a third place the user did not
+        choose. The window hands over the dataset folder it last browsed or opened.
+        """
+        text = str(path or "").strip()
+        self._start_folder = text
+
     def _browse(self) -> None:
-        start = self.folder_edit.text() or str(Path.cwd())
+        # The listed folder first (it is the one on screen), then the folder the app was last
+        # shown, and only then the working directory — which is the answer nobody picks.
+        start = self.folder_edit.text() or self._start_folder or str(Path.cwd())
         folder = QFileDialog.getExistingDirectory(self, "Open a folder of images", start)
         if folder:
             self.set_entries(folder, list_images(folder))

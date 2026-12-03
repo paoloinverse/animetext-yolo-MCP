@@ -491,8 +491,16 @@ class MainWindow(QMainWindow):
         if self._dataset_dock.entry_count():
             self._dataset_dock.setVisible(not self._dataset_dock.isVisible())
             self.dataset_button.setChecked(self._dataset_dock.isVisible())
-        elif self.open_dataset_folder():
-            self.dataset_button.setChecked(True)
+        else:
+            # Nothing listed yet. The window almost always knows a folder — it is the one an image
+            # was just opened from, or the one `Browse…` last remembered — so list that instead of
+            # answering "Show me the folder" with a file dialog (P16). With no known folder there is
+            # nothing to list, and only then does the dialog make sense.
+            known = str(self._config.paths.last_image_dir or "").strip()
+            if known and Path(known).is_dir() and self.open_dataset_folder(known):
+                self.dataset_button.setChecked(True)
+            elif self.open_dataset_folder():
+                self.dataset_button.setChecked(True)
 
     def _build_statusbar(self) -> None:
         bar = self.statusBar()
@@ -534,6 +542,9 @@ class MainWindow(QMainWindow):
             return False
         self._payload = ("path", str(path))
         self._config.paths.last_image_dir = str(Path(str(path)).parent)
+        # The dock's `Folder…` follows the same memory, so the two never open on different places.
+        if self._dataset_dock is not None:
+            self._dataset_dock.set_start_folder(Path(str(path)).parent)
         # Recall is the human door's convenience (P15). A harness that calls `load_image`
         # then `get_result` expects the answer it has always got — NO_IMAGE until it runs
         # something — so the MCP door is not handed yesterday's document by the window.
@@ -1449,7 +1460,7 @@ class MainWindow(QMainWindow):
     def _build_dataset_dock(self) -> None:
         from .dataset import DatasetDock
 
-        dock = DatasetDock(self)
+        dock = DatasetDock(self, store=getattr(self, "_results", None))
         dock.display_requested.connect(self.show_dataset_entry)
         dock.save_all_requested.connect(self.save_all_results)
         dock.queue_requested.connect(self.queue_paths)
@@ -1474,6 +1485,7 @@ class MainWindow(QMainWindow):
         if not path:
             return False
         found = list_images(path)
+        self._dataset_dock.set_start_folder(path)
         self._dataset_dock.set_entries(path, found)
         self._dataset_dock.setVisible(True)
         self._say(f"{len(found)} image(s) in {path}"
