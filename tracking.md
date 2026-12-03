@@ -2295,3 +2295,40 @@ current for v0.2.5, transcripts keep the version they were captured on, bytes ne
 
 Tests: 8 new (`tests/test_p16_doctor_offline_run.py`), including both sides of the revision pin. Suite:
 **1578 passed**, one pre-existing failure (`TestImportSeam`, torch/torchvision split — still open).
+
+## 2026-12-03 — the third seam: imgutils had to be *told* which file to open
+
+v0.2.5 shipped two weight-resolution fixes and detection still answered 401 on a cache-only install,
+while the new `--doctor` line correctly reported `would load yolo12m_animetext offline from the Hub
+cache (80,709,725 bytes)`. The contradiction was the answer: `Engine.load()` resolved the cached path
+and then called imgutils' `_open_model(model_name)` **with a bare name**, and that name sent imgutils to
+its own downloader — `HEAD …/resolve/main/yolo12m_animetext/model.onnx` → 401. Two downloaders in one
+load path; the bytes were found by ours and ignored by theirs. `_retry_via_hub` had always registered the
+path in imgutils' `override_files` before opening; `load()` — the ordinary path, the one everyone takes —
+was the branch that forgot.
+
+`_register_local()` now does the registration (verified paths only; a backend without the hook is left
+alone), and the sidecars (`model_type.json`, `threshold.json`) are registered too so they don't each cost
+another gated round trip. Proven before/after in one process: with the registration stubbed out, the load
+fails exactly as reported; with it, the session opens on the cached file and the Hub's downloader is never
+called. Tests: 3 added (path registered before open; load succeeds cache-only, no bundle, no token, hub
+raises; unregistered path reproduces the failure shape). Suite: **1581 passed**, one standing
+`TestImportSeam` environment failure.
+
+**Three fixes, three seams — the lesson is not to patch the call site you can see.** (1) gated revision
+resolution before the cache; (2) huggingface_hub metadata vs a cache imgutils wrote itself; (3) our
+resolved path discarded in favour of imgutils resolving the name. A diagnostic that reads the filesystem
+(`--doctor`) was right while the engine was wrong, and it took that disagreement to locate this. When one
+component reports success and another fails on the same object, the bug is a seam between them.
+
+**Open, reported not guessed:**
+* Repeat Generate presses go silent (no new terminal output) while still failing — most likely imgutils'
+  memoized repo listing/resolution short-circuiting before any HTTP request, so nothing reaches httpx to
+  log. Probably moot now that the load path is local; if it recurs on this build it is its own bug (a
+  failure that does not restate itself is a failure you cannot count).
+* Dataset dock: **Show** renders nothing after Browse loads a page — the browse actions act on the strip's
+  model, and the dock lists pages from the results registry, so a folder that has never been scanned shows
+  empty. The semantics need deciding (browse *the folder* vs browse *what has been scanned*), then a test.
+* Dock **Folder…** opens the execution directory rather than the remembered dataset: the start folder comes
+  from `current["directory"]`, which is empty until a page is registered as current, and otherwise falls
+  back to the results root instead of the browsed folder.

@@ -1256,6 +1256,31 @@ class DetectionEngine(BaseDetectionEngine):
             {**details, "steps": steps},
         ) from exc
 
+    @staticmethod
+    def _register_local(yolo: Any, model_name: str, path: Any, *,
+                        filenames: tuple[str, ...] = ("model.onnx",)) -> None:
+        """Point imgutils' resolver at files we already located, so it stops reaching for the Hub.
+
+        `override_files` is the base class' escape hatch: a `(name, filename)` entry makes its loader
+        open that path instead of downloading. Registering a path we did not verify would be worse than
+        not registering it, so absent and unreadable files are simply skipped and imgutils does its own
+        thing -- which is what it used to do always, and why a cached model still cost a 401.
+        """
+        from pathlib import Path                      # lazy, as everywhere in this module
+        if not path:
+            return
+        try:
+            target = Path(path)
+            if not target.is_file():
+                return
+        except OSError:
+            return
+        table = getattr(yolo, "override_files", None)
+        if not isinstance(table, dict):
+            return                                  # a backend without the hook: nothing to do
+        for filename in filenames:
+            table.setdefault((str(model_name), filename), target)
+
     def _retry_via_hub(self, model_name: str,
                        progress: Optional[ProgressCallback] = None) -> Optional[str]:
         """Fetch this variant from the repo and open *that* file. Returns its path, or None.
@@ -1274,8 +1299,7 @@ class DetectionEngine(BaseDetectionEngine):
         opener = getattr(yolo, "_open_model", None)
         if not callable(opener):
             return None
-        key = (str(model_name), "model.onnx")
-        getattr(yolo, "override_files", {}).setdefault(key, Path(path))
+        self._register_local(yolo, model_name, path)
         try:
             self._note_session_providers(opener(model_name))
         except Exception:
@@ -1292,6 +1316,7 @@ class DetectionEngine(BaseDetectionEngine):
             self._state = EngineState.LOADING
             weights_path: Any = None
             try:
+                aux_paths: dict[str, str] = {}
                 bundled = self._store.detection_file(model_name, "model.onnx")
                 weights_path = bundled
                 if bundled is not None:
@@ -1309,7 +1334,10 @@ class DetectionEngine(BaseDetectionEngine):
                         raise _classify(exc, f"{self._repo_id}/{model_name}/model.onnx")
                     for aux in ("model_type.json", "threshold.json"):
                         try:
-                            _hf_download(self._repo_id, f"{model_name}/{aux}", token=self._token())
+                            got = _hf_download(self._repo_id, f"{model_name}/{aux}",
+                                                token=self._token())
+                            if got:
+                                aux_paths[aux] = got
                         except Exception:
                             pass  # optional metadata; imgutils tolerates absence
                 # P14: a CUDA execution provider takes an arena of its own, so the room on the
@@ -1323,6 +1351,18 @@ class DetectionEngine(BaseDetectionEngine):
                 yolo = self._ensure_yolo()
                 opener = getattr(yolo, "_open_model", None)
                 if callable(opener):
+                    # Tell imgutils WHICH FILE to open before asking it to open one. `_open_model`
+                    # resolves a bare model name through its OWN downloader, so registering nothing
+                    # here meant the file we had just resolved -- from disk, offline, no token -- was
+                    # ignored in favour of `HEAD resolve/main/<variant>/model.onnx`, which a gated repo
+                    # answers with 401. That is why `--doctor` said the weights were ready while the
+                    # engine still failed: two downloaders, and only ours had been taught about the cache.
+                    # `_retry_via_hub` already did this; `load()` was the path that forgot. The sidecars
+                    # are registered too: an unregistered threshold.json costs another Hub round trip on
+                    # every load, and on a gated repo that round trip is another 401 in the log.
+                    self._register_local(yolo, model_name, weights_path)
+                    for aux_name, aux_path in aux_paths.items():
+                        self._register_local(yolo, model_name, aux_path, filenames=(aux_name,))
                     try:
                         self._note_session_providers(opener(model_name))
                     except Exception as exc:
