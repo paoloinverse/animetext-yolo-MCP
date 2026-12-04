@@ -1,7 +1,7 @@
 # AnimeText OCR Studio — Implementation Plan
 
 > **Superseded (2026-12-04).** This document describes the original eight-part build as it stood
-> around v0.2.2. The app is now at v0.2.6+ and every part below has shipped; the living record is
+> around v0.2.2. The app is now at v0.3.0+ and every part below has shipped; the living record is
 > `tracking.md`, and the current open work is `PLAN-P17-open-issues.md`. Kept unchanged as history:
 > the scope, interfaces and acceptance criteria here are what the build was held to, not what it
 > is held to now. Where this file and `tracking.md` disagree, `tracking.md` wins.

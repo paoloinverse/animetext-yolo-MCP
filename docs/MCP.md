@@ -1,6 +1,6 @@
 # MCP — remote control with visual confirmation
 
-**Version.** This document is current for **v0.2.6** (schema versions: config `1.2`, result
+**Version.** This document is current for **v0.3.0** (schema versions: config `1.2`, result
 `1.2`). The transcripts in §4 and the catalogue in §6 were **captured on v0.2.4** and keep that
 version inside them — `app_version` in the JSON, `serverInfo.version` in the handshake — because a
 capture is evidence about one build and restating its bytes to match a newer one destroys exactly

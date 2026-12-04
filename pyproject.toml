@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "animetext-studio"
-version = "0.2.6"
+version = "0.3.0"
 description = "Anime/manga text-block detection (AnimeText YOLO) + crop OCR (Hayai Supernova) with a PySide6 GUI and MCP remote control"
 readme = "README.md"
 requires-python = ">=3.10"
