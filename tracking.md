@@ -2598,14 +2598,22 @@ and then re-reading the disk, an offline fetch refused rather than attempted, bo
 **212 passed, 1 skipped** across the P17 files and the QA/CLI/gate/GUI suites they touch.
 README documents `--ocr` and the report-both/install-on-gesture rule.
 
-## 2026-12-04 — P17.4: the tags exist where other people can see them, and v0.3.0 is one of them
+## 2026-12-04 — P17.4: v0.3.0 is published, and a check of mine had been lying
 
-Seven tags had been created locally and never pushed: `ls-remote refs/tags` had always been empty,
-so nothing outside this machine could pin or cite a release. Publishing a tag is awkward to undo,
-so it was done in the order that makes a mistake loud instead of permanent — every tag checked
-first (`git cat-file -t` says `tag`, i.e. annotated; `git merge-base --is-ancestor <tag> main` says
-it points at history that is actually published), and only then pushed. All seven passed both
-checks before anything left the machine.
+The premise of this item was partly wrong, and the way it was wrong is worth keeping. I had been
+reporting that `ls-remote refs/tags` returned nothing — for days, and twice in writing. It did:
+my command was `git ls-remote <url> refs/tags`, and that pattern matches a ref named exactly
+`refs/tags`, which no repository has. With `refs/tags/*` the truth is that **v0.2.0 through v0.2.6
+had already been published by earlier sessions**, annotated, with peeled commits matching the local
+ones. The P17.4 push was therefore almost a no-op: `v0.3.0` was the only tag that was genuinely
+missing. (The commit message and the tag message for v0.3.0 both repeat the false premise, and I
+am leaving them alone rather than rewriting a published tag — the correction lives here, which is
+the record that gets read.)
+
+What the item was actually worth: the verification discipline and the policy. Every tag was checked
+before anything was pushed — `git cat-file -t` says `tag` (annotated), `git merge-base --is-ancestor
+<tag> main` says it points at published history — and after the push the remote was read back with
+the correct pattern: eight tags, eight matching peeled commits, `v0.3.0 -> 5b3f232`.
 
 **v0.3.0** rather than a patch: P17.1 (a job runs with the operator's token), P17.2 (the gate
 reports both weight sets and fetches OCR only on a gesture), P17.5 (`--install-weights`) and P17.6
