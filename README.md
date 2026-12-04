@@ -229,6 +229,12 @@ the pair. Only detection counts for the exit code unless `--ocr` is named, and o
 installs. The OCR check is made *at the pinned revision*, so a cache holding some other commit of
 that repo is reported as another model rather than as ready.
 
+**In the window, the same work is one button:** *Detection → Download all models from HF*. It is
+greyed out until a token is in the app (the detection repo is gated), and then fetches every
+detection variant plus the OCR snapshot that this machine lacks, verifies each file on disk and
+keeps whatever is already there. Same gate, same report, no terminal — the button asks, the gate
+decides what is missing.
+
 `--verify-weights` exits 0 when every variant has bytes a job can run on and 12
 (`MODEL_NOT_FOUND`) otherwise, so a CI job can gate on it without reading prose. Both flags name
 the failure class they found — no token, a token the repo refused, no network, a download that

@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
-from ..core import weights_gate
+from ..core import hf_token, weights_gate
 from ..core.annotation import (CONTAINMENT_MARK, FLAG_MARKS, flag_marks, flag_note,
                                flagged_count)
 from ..core.config import (
@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         self.refresh_engine_badge()
         self.panel.set_hf_token_state(self.describe_hf_token())
+        self._refresh_download_all()
         self._describe_weights()
         self._say("Drop an image, press Ctrl+V, or use Browse. Then Generate.")
 
@@ -362,6 +363,7 @@ class MainWindow(QMainWindow):
         # most likely being typed *because* the weights were refused (P13.1).
         self.panel.hf_token_requested.connect(self._weights_token_offered)
         self.panel.weights_action_requested.connect(self._on_weights_action)
+        self.panel.download_all_requested.connect(self.download_all_models)
         # P13.3: the same switch the config key always described, now on screen. Applying it
         # decides where the NEXT bytes go; it never rearranges what is already here.
         self.panel.weights_destination_requested.connect(self.apply_weights_destination)
@@ -858,6 +860,7 @@ class MainWindow(QMainWindow):
         """Remember the typed token for the check only: it never enters the config (D11)."""
 
         self._weights_token = str(token or "").strip() or None
+        self._refresh_download_all()
         if self._weights_token:
             self.start_weights_check()
 
@@ -865,6 +868,8 @@ class MainWindow(QMainWindow):
         """The disk has spoken: say it plainly and offer the one thing it asks for (P13.1)."""
 
         self._weights_checking = False
+        self._downloading_all = False
+        self.panel.set_download_all_busy(False)
         if not isinstance(report, weights_gate.Report):
             detail = (f"{type(report).__name__}: {report}" if isinstance(report, BaseException)
                       else str(report))
@@ -914,6 +919,78 @@ class MainWindow(QMainWindow):
             self._say("fetching the OCR snapshot at the pinned revision \u2014 the public repo "
                       "needs no token")
             self.start_weights_check(fetch_ocr=True)
+
+    # -- P18: one button for "get me every model" ---------------------------
+
+    def _refresh_download_all(self) -> None:
+        """The button exists only when a token does: without one the gated repo answers 401."""
+
+        token = getattr(self, "_weights_token", None)
+        if not token:
+            try:
+                token, _source = hf_token.find_token()
+            except Exception:                                    # noqa: BLE001
+                token = None
+        self.panel.set_download_all_enabled(bool(token))
+
+    def download_all_models(self) -> bool:
+        """Fetch every detection variant and the OCR snapshot in one gesture (P18).
+
+        The gate does the work and is the only thing that talks to the hub: it reports what the
+        disk holds, removes metadata claiming files it does not have, fetches what is missing
+        once per file, and re-reads the disk afterwards instead of believing the download's
+        return value. This method's job is smaller than it looks — resolve the credential, ask
+        the hub once whether it is accepted, run the gate on a worker thread, and put the
+        verdict where the operator already looks for it.
+        """
+
+        if getattr(self, "_downloading_all", False):
+            return False
+        token = getattr(self, "_weights_token", None)
+        if not token:
+            try:
+                token, _source = hf_token.find_token()
+            except Exception:                                    # noqa: BLE001
+                token = None
+        if not token:
+            self._say("[!] a Hugging Face *read* token is needed to download the models — "
+                      "paste it under Access and press Use token")
+            return False
+        from ..core.config import KNOWN_MODELS
+
+        cfg = self._config
+        store = ModelStore(cfg.paths.models_dir, offline=cfg.paths.offline)
+        variants = list(KNOWN_MODELS)
+        local = weights_gate.resolve_local_dir(str(cfg.paths.weights_local or ""))
+        self._downloading_all = True
+        self.panel.set_download_all_busy(True)
+        self._say(f"downloading every missing model ({len(variants)} detection variant(s) and the "
+                  f"OCR snapshot) — whatever is already on disk is kept")
+
+        def work() -> None:
+            try:
+                # One request decides whether this is worth starting: a token the hub refuses
+                # would otherwise produce a 401 per file, each looking like a separate fault.
+                probe = weights_gate.verify_token(token)
+                if not probe.get("ok"):
+                    report: object = weights_gate.Report(
+                        variants=tuple(variants), repo_id=weights_gate.REPO_ID,
+                        token=token, token_source="argument",
+                        offline=bool(cfg.paths.offline))
+                    report.denied.append(weights_gate.REPO_ID)
+                else:
+                    report = weights_gate.ensure_weights(
+                        variants, store=store,
+                        offline=True if cfg.paths.offline else None,
+                        fetch=not cfg.paths.offline, token=token,
+                        finish_partial=True, with_ocr=True, fetch_ocr=True,
+                        local_dir=local)
+            except Exception as exc:                              # noqa: BLE001
+                report = exc
+            self.weights_check_ready.emit(report)
+
+        threading.Thread(target=work, name="download-all-models", daemon=True).start()
+        return True
 
     # -- where the weights are kept (P13.3) ----------------------------------
 
@@ -1505,6 +1582,10 @@ class MainWindow(QMainWindow):
         else:
             self.panel.set_hf_token_state("no token in the app")
             self._say("HF token cleared from the app — falling back to $HF_TOKEN or a token file")
+        # The panel's token is the same consent for the gate's download button, whichever way
+        # it arrived (typing + Use token, or a direct call from a test). (P18)
+        self._weights_token = str(token or "").strip() or None
+        self._refresh_download_all()
         return True
 
     def describe_hf_token(self) -> str:

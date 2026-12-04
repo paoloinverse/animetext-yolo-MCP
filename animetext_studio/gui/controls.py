@@ -78,6 +78,9 @@ class ControlPanel(QWidget):
     weights_destination_requested = Signal(str)
     #: P13.3: "copy what is already cached here", the one case where files may be moved
     weights_copy_requested = Signal(str)
+    #: P18: fetch every detection variant and the OCR snapshot in one gesture. The window owns
+    #: the thread; the panel only reports whether a token is available and whether work runs.
+    download_all_requested = Signal()
     #: P13.3: the folder field wants a directory picker, which is the window's job, not ours
     weights_browse_requested = Signal()
 
@@ -194,9 +197,41 @@ class ControlPanel(QWidget):
         self.models_badge.setToolTip(detail or "")
         self.models_badge.setVisible(bool(text))
 
+    def set_download_all_enabled(self, enabled: bool) -> None:
+        """A token is what makes this button possible, so its absence is what greys it out.
+
+        Deliberately not a validity probe on every keystroke: the click itself asks the hub once
+        (`verify_token`) and reports a refusal, which costs one request instead of one per
+        character and keeps the UI from stalling on the network.
+        """
+        self._download_all_token = bool(enabled)
+        self.download_all_button.setEnabled(self._download_all_token
+                                            and not self._download_all_busy)
+
+    def set_download_all_busy(self, busy: bool) -> None:
+        self._download_all_busy = bool(busy)
+        self.download_all_button.setText("Downloading\u2026" if busy
+                                         else "Download all models from HF")
+        self.download_all_button.setEnabled(self._download_all_token and not busy)
+
     def _detection_group(self) -> QWidget:
         box = QGroupBox("Detection", self)
         form = QFormLayout(box)
+
+        # P18: the one gesture a non-specialist needs. It fetches what is missing, verifies what
+        # lands, and leaves everything already on disk alone — the gate does the work; this
+        # button only asks for it. Greyed out without a token because detection is gated.
+        self.download_all_button = QPushButton("Download all models from HF", box)
+        self.download_all_button.setToolTip(
+            "Fetch every detection variant and the OCR snapshot this machine does not have,\n"
+            "verify each file on disk, and keep anything already here. Needs a Hugging Face\n"
+            "read token for the gated detection repo; the OCR repo is public.")
+        self._download_all_token = False
+        self._download_all_busy = False
+        self.download_all_button.setEnabled(False)
+        self.download_all_button.clicked.connect(self.download_all_requested)
+        form.addRow(self.download_all_button)
+
         self.model_combo = QComboBox(box)
         self.model_combo.currentTextChanged.connect(self._on_model_text)
         form.addRow("Model", self.model_combo)

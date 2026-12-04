@@ -2633,6 +2633,40 @@ the same action as its commit*. "Released" and "published" were allowed to mean 
 for seven versions; they will not again. GitHub Releases remain optional and manual — a tag is the
 thing that can be pinned.
 
+## 2026-12-04 — P18: one button for "get me every model"
+
+A non-specialist should not have to learn that detection has five variants, that the OCR snapshot
+is a second repository, or that a partial download has to be resumed rather than restarted. So the
+Detection group now opens with **Download all models from HF**: one gesture that fetches every
+detection variant plus the OCR snapshot this machine lacks, verifies each file on disk, and keeps
+whatever is already here.
+
+The button asks; the gate decides. `download_all_models()` resolves the credential, runs
+`weights_gate.ensure_weights(KNOWN_MODELS, fetch=True, finish_partial=True, with_ocr=True,
+fetch_ocr=True)` on a worker thread, and hands the report to the same `weights_check_ready` path the
+startup check uses — so the hint, the status line and the offers behave identically whether the
+check ran by itself or because somebody pressed something. All the disk-first rules come along for
+free: stale metadata is removed (and reported), a partial is resumed rather than deleted, an LFS
+pointer is never handed to onnxruntime, and a token the hub refuses produces one refusal instead of
+one per file.
+
+Three decisions worth naming. **Greyed out on token presence, not on a probe**: probing on every
+keystroke would put a network call in a text field. The click asks the hub exactly once
+(`verify_token`) before spending anything, and a refusal is reported in the panel's own words —
+that is the "valid token" check, at the moment it costs nothing. **One flag, one run**: a second
+click while the first is fetching is refused, and the button says "Downloading…" until the report
+comes back. **The panel's token counts as consent**: `apply_hf_token` now records it for the gate
+too, not only the signal path that typing goes through — a test found that gap by calling the
+method the way a script would.
+
+Tests: 6 in `tests/test_p17_download_all.py` — greyed without a token, enabled and disabled by
+`apply_hf_token`, first widget in the Detection group, the exact request made to the gate (every
+`KNOWN_MODELS` variant, `fetch`/`fetch_ocr`/`with_ocr`/`finish_partial` true, the token passed),
+a refused token costing one request and no downloads, and no token meaning no request at all.
+113 passed with the GUI/QA suites. The leak scan in `test_p8_qa` earned its keep again: my first
+version of the test file wrote a token-shaped literal and was caught by it.
+
+
 
 
 
