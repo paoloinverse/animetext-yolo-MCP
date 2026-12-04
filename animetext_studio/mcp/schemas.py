@@ -229,6 +229,13 @@ class RunPipelineResult(_Model):
     timing_ms: dict[str, int] = Field(default_factory=dict)
     annotated_image: Optional[dict[str, Any]] = None
     progress_events: int = 0
+    saved_to: Optional[str] = Field(
+        default=None,
+        description="Where `save: true` wrote this result, when it did; null otherwise.")
+    save_error: Optional[str] = Field(
+        default=None,
+        description="Why `save: true` could not write, when it could not. The result itself is "
+                    "still valid.")
 
 
 class GetResultResult(_Model):

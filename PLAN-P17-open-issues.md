@@ -12,9 +12,9 @@ write), and the Python 3.14 / `imgutils` fork — which stays an external plan a
 | # | item | kind | blast radius | order |
 |---|---|---|---|---|
 | P17.3 | two documents say things that are no longer true | text | none | **done** |
-| P17.5 | `--repair-weights` renamed to say what it does | CLI surface | docs, QA rows | 1 |
-| P17.1 | a job never sees the token the operator gave | defect | every mid-job hub call | 2 |
-| P17.6 | an agent can switch on writing to disk | defect + feature | results policy | 3 |
+| P17.5 | `--repair-weights` renamed to say what it does | CLI surface | docs, QA rows | **done** |
+| P17.1 | a job never sees the token the operator gave | defect | every mid-job hub call | **done** |
+| P17.6 | an agent can switch on writing to disk | defect + feature | results policy | **done** |
 | P17.2 | the weights gate watches detection only | gap | OCR on a fresh clone | 4 |
 | P17.4 | GitHub has never received a tag | release hygiene | nothing in code | 5 (last) |
 

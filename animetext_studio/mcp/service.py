@@ -170,6 +170,9 @@ class StudioService:
         self._window = None
         self._image = None
         self._info: Optional[ImageInfo] = None
+        #: Where the loaded page came from, when it came from a path: `save: true` uses it so a
+        #: remote call's result lands where the operator's `results.*` policy says (P17.6).
+        self._page_path = ""
         self._call_timeout = float(call_timeout)
         self._mcp: dict[str, Any] = {"running": False, "transport": "none", "host": "",
                                      "port": 0, "url": "", "auth_required": False,
@@ -596,6 +599,7 @@ class StudioService:
         # the string it was given leaves the client guessing (the P8 field report: it cost an
         # agent a round trip per mistake), so every path failure carries the answer with it.
         target = Path(str(path)).expanduser()
+        self._page_path = str(target)
         try:
             if self._window is not None:
                 if not self._window.load_path(str(target), source="mcp-path"):
@@ -625,6 +629,7 @@ class StudioService:
                  "hint": "downscale the page, or load it from `path` on this machine"},
             )
         image, info = image_from_base64(b64, file_name=file_name, source="mcp-base64")
+        self._page_path = ""
         if self._window is not None:
             if not self._window.load_bytes(to_png_bytes(image), file_name=file_name,
                                            source="mcp-base64"):
@@ -887,6 +892,40 @@ class StudioService:
                 "duration_ms": duration,
                 "text_preview": (block.text or "")[:80]}
 
+    def save_page_result(self, result: Optional[PipelineResult] = None) -> dict[str, Any]:
+        """Write the current (or given) result through the operator's results policy (P17.6).
+
+        This is the *only* way a remote call causes a file to appear: it happens because that
+        call said `save: true`, once, and it obeys `results.*` — the folder, the name format and
+        the overwrite rule the operator chose, including `ANIMETEXT_RESULTS_DIR`. A file this
+        app did not write is never replaced under the default policy; `ResultStore.write` files
+        the new result beside it instead and says so. The path is returned so the claim is
+        checkable rather than promised.
+
+        A page loaded from base64 has no path of its own, so it is named after the document's
+        `image.file_name` and placed by the policy — which for `save_dir: beside` means the
+        results folder rather than a directory that does not exist.
+        """
+
+        from ..core.results import ResultStore
+
+        document = result if result is not None else self.result
+        if document is None:
+            raise StudioError(ErrorCode.NO_IMAGE, "There is no result to save yet.",
+                              {"hint": "run the pipeline first; `save` writes the result it "
+                                       "just produced"})
+        page = self._page_path or str(getattr(document.image, "file_name", "") or "page.png")
+        store = ResultStore(self.config.results)
+        written = store.write(page, result=document)
+        if not written.ok:
+            raise StudioError(
+                ErrorCode.IO_ERROR,
+                f"The result was not written ({written.action}): {written.detail or 'no reason given'}",
+                {"target": written.target, "action": written.action,
+                 "hint": "check results.save_dir and that the folder is writable"})
+        return {"saved_to": written.target, "action": written.action,
+                "detail": written.detail or None}
+
     def reset(self) -> dict[str, Any]:
         cleared: list[str] = []
         if self._manager.is_busy:
@@ -900,6 +939,7 @@ class StudioService:
             cleared += ["image", "canvas", "json", "table"]
         else:
             self._image, self._info = None, None
+            self._page_path = ""
             cleared += ["image"]
         return {"ok": True, "cleared": cleared}
 

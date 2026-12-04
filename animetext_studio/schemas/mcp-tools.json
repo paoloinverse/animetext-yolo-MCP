@@ -1441,6 +1441,12 @@
             "description": "Also return the annotated PNG as MCP image content.",
             "title": "Include Annotated Image",
             "type": "boolean"
+          },
+          "save": {
+            "default": false,
+            "description": "Write the re-read result to disk once, using the operator's results settings. The path comes back as saved_to.",
+            "title": "Save",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1492,6 +1498,32 @@
             "default": 0,
             "title": "Progress Events",
             "type": "integer"
+          },
+          "saved_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Where `save: true` wrote this result, when it did; null otherwise.",
+            "title": "Saved To"
+          },
+          "save_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why `save: true` could not write, when it could not. The result itself is still valid.",
+            "title": "Save Error"
           }
         },
         "title": "RunPipelineResult",
@@ -1637,6 +1669,12 @@
             "description": "Also return the annotated PNG as MCP image content.",
             "title": "Include Annotated Image",
             "type": "boolean"
+          },
+          "save": {
+            "default": false,
+            "description": "Write this page's result to disk once, using the operator's results settings (folder, name format, overwrite rule). The path comes back as saved_to. Off by default: a remote call writes only when it says so.",
+            "title": "Save",
+            "type": "boolean"
           }
         },
         "title": "run_pipelineArguments",
@@ -1685,6 +1723,32 @@
             "default": 0,
             "title": "Progress Events",
             "type": "integer"
+          },
+          "saved_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Where `save: true` wrote this result, when it did; null otherwise.",
+            "title": "Saved To"
+          },
+          "save_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why `save: true` could not write, when it could not. The result itself is still valid.",
+            "title": "Save Error"
           }
         },
         "title": "RunPipelineResult",

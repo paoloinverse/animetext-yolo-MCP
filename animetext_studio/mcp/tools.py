@@ -294,12 +294,15 @@ PRIVILEGED_PATHS: tuple[tuple[str, ...], ...] = (
     ("weights", "hf_token"),
     ("mcp", "auth_token"),
     ("mcp", "profile"),
+    ("results", "autosave"),
 )
 
 _PRIVILEGED_WHERE = {
     "weights.hf_token": "the HF token field in the panel, $HF_TOKEN, a token file, or --hf-token",
     "mcp.auth_token": "the config file or the server's command line, before it starts",
     "mcp.profile": "the config file, the panel's Agent toolset field, or --mcp-profile at startup",
+    "results.autosave": "the panel's Results group or the config file; a tool that wants a file "
+                        "passes save: true on its own call",
 }
 
 
@@ -433,7 +436,13 @@ def register_tools(server: Any, service: StudioService,
         patch: Annotated[dict[str, Any],
                          Field(description="Partial config object (one or more sections).")],
     ) -> SetConfigResult:
-        _refuse_privileged(patch, source="set_config")
+        try:
+            _refuse_privileged(patch, source="set_config")
+        except StudioError as exc:
+            # Structured, like every other refusal: raising out of the tool body let the SDK
+            # wrap it as "Error executing tool set_config", which told an agent nothing about
+            # which key was refused or where that key belongs (found while testing P17.6).
+            return failure(exc)
         return await call(service, "set_config",
                           lambda: service.apply_config_patch(patch), {"patch": patch},
                           SetConfigResult)
@@ -470,7 +479,10 @@ def register_tools(server: Any, service: StudioService,
         # A document can carry a credential too, and `path` reads one off this machine's disk,
         # so the check applies to the inline form here; a file is filtered inside the service.
         if json is not None:
-            _refuse_privileged(json, source="import_config")
+            try:
+                _refuse_privileged(json, source="import_config")
+            except StudioError as exc:
+                return failure(exc)      # the same structured answer as set_config
         return await call(service, "import_config",
                           lambda: service.import_config(json, path),
                           {"json": json, "path": path}, ImportConfigResult)
@@ -559,6 +571,10 @@ def register_tools(server: Any, service: StudioService,
             description="score | top_to_bottom | manga_rtl.")] = None,
         include_annotated_image: Annotated[bool, Field(
             description="Also return the annotated PNG as MCP image content.")] = False,
+        save: Annotated[bool, Field(
+            description="Write this page's result to disk once, using the operator's results "
+                        "settings (folder, name format, overwrite rule). The path comes back as "
+                        "saved_to. Off by default: a remote call writes only when it says so.")] = False,
     ) -> RunPipelineResult:
         # The patch is built *inside* `_run_pipeline`: building it here would put a rejected
         # `ocr` override outside the try/except that shapes our error answer (P8.4).
@@ -566,7 +582,7 @@ def register_tools(server: Any, service: StudioService,
             service, ctx,
             lambda: _run_patch(model, iou_threshold, score_threshold, allow_dynamic, ocr,
                                reading_order),
-            bool(include_annotated_image))
+            bool(include_annotated_image), save=bool(save))
 
     @server.tool(name="reocr_blocks", description=(
         "Re-read selected blocks of the current document without detecting again: crop the named "
@@ -587,11 +603,14 @@ def register_tools(server: Any, service: StudioService,
                         ] = None,
         include_annotated_image: Annotated[bool, Field(
             description="Also return the annotated PNG as MCP image content.")] = False,
+        save: Annotated[bool, Field(
+            description="Write the re-read result to disk once, using the operator's results "
+                        "settings. The path comes back as saved_to.")] = False,
     ) -> RunPipelineResult:
         return await _run_pipeline(
             service, ctx,
             lambda: _ocr_patch(ocr),
-            bool(include_annotated_image),
+            bool(include_annotated_image), save=bool(save),
             tool_name="reocr_blocks",
             start_of=lambda: service.start_reocr(block_ids))
 
@@ -849,7 +868,7 @@ def _ocr_patch(ocr: Optional[dict[str, Any]]) -> dict[str, Any]:
 
 async def _run_pipeline(service: StudioService, ctx: Any, patch_of: Any,
                         include_annotated: bool, *, tool_name: str = "run_pipeline",
-                        start_of: Any = None) -> CallToolResult:
+                        start_of: Any = None, save: bool = False) -> CallToolResult:
     """start -> pump progress notifications -> settle -> shape. One activity entry, at the end.
 
     `patch_of` is a callable built here rather than a dict built by the caller, so that an
@@ -891,6 +910,17 @@ async def _run_pipeline(service: StudioService, ctx: Any, patch_of: Any,
         payload["annotated_image"] = meta
         extra.append(ImageContent(type="image", data=base64.b64encode(png).decode("ascii"),
                                   mimeType="image/png"))
+    if save:
+        # P17.6: the only way a remote call writes a file — once, because this call asked, and
+        # through the operator's `results.*` policy. A failure here does not discard the result
+        # that was just produced; it is reported beside it.
+        try:
+            written = await service.acall(lambda: service.save_page_result(result))
+        except StudioError as exc:
+            payload["saved_to"] = None
+            payload["save_error"] = exc.message
+        else:
+            payload["saved_to"] = written.get("saved_to")
     _record(service, tool_name, ok_=True, args=patch, started=started,
             message=f"{result.block_count} block(s) in {result.timing_ms.total} ms",
             job_id=job_id)

@@ -2517,4 +2517,46 @@ does not stop the job, and the offline case keeps its policy), plus **155 passed
 `test_jobs` / `test_cli` / `test_config` / `test_mcp_service`, and a real headless run
 (`--headless --mock --image examples/sample_page.png --run`) still writes its 5-block document.
 
+## 2026-12-04 — P17.6: a remote call writes a file only when that call says so
+
+The switch and the gesture are two different things, and only one of them was guarded. `results.autosave`
+was settable over the MCP — `_PRIVILEGED_PATHS` held the two credentials and the toolset, nothing else —
+so an agent could flip a flag that makes *the operator's next GUI run* write files. Its reach was narrow
+(a remote run files nothing anyway) and that is exactly why it needed the same rule as a token: a remote
+call may cause one file, deliberately, and never change what the app does afterwards.
+
+* `("results", "autosave")` joins the privileged paths, with a `where` line that names the panel and
+the config **and** the legitimate alternative: "a tool that wants a file passes `save: true` on its own
+call".
+* `run_pipeline` and `reocr_blocks` take `save: bool = False`. When it is true the service writes that
+one result through `ResultStore` using the operator's `results.*` — folder, `filename_format`,
+overwrite policy, `ANIMETEXT_RESULTS_DIR` — and answers with `saved_to` (plus `save_error` if the write
+failed, so a produced result is never discarded because a folder was read-only).
+* `StudioService.save_page_result()` is the single writer: the page's own path when it has one, its
+`image.file_name` when it came from base64, and `ResultStore.write`'s existing rule that a file this app
+did not write is kept rather than replaced.
+
+**A defect found by testing it on the wire rather than in a unit.** `set_config` raised the refusal
+*outside* the wrapper that shapes errors, so over MCP the answer was the SDK's generic "Error executing
+tool set_config" — no code, no `refused`, no guidance. `import_config` had the same shape. Both now catch
+`StudioError` and return `failure(exc)`, and the live answer is what it should always have been:
+`INVALID_CONFIG`, `refused: ["results.autosave"]`, and the `where` sentence.
+
+Verified end to end through a real HTTP client against the running server (mock engines):
+
+```
+run_pipeline {"save": true}  -> blocks 5, saved_to …/tmp-save-out/sample_page.json, exists True, 2,487 B
+run_pipeline {}              -> saved_to None, no new file in the folder
+set_config results.autosave  -> isError, INVALID_CONFIG, refused ["results.autosave"] + where
+import_config mcp.auth_token -> isError, INVALID_CONFIG, refused ["mcp.auth_token"]
+```
+
+Tests: 11 in `tests/test_p17_save_consent.py` (the guard in three spellings, policy path and return
+value, replacement of our own file, a foreign file kept beside it, a path-less page named from its
+document and placed by `ANIMETEXT_RESULTS_DIR`, a structured refusal when nothing is analysed, and the
+published catalog carrying `save`/`saved_to` on both tools without `save` being required). Catalog
+regenerated. **191 passed, 1 skipped** across the P17 files plus `test_mcp_http` / `test_mcp_service` /
+`test_p8_qa` / `test_p10_interface` / `test_config`.
+
+
 
