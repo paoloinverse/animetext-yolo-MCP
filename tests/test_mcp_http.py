@@ -91,6 +91,34 @@ def test_initialize_announces_the_app(mcp_http):
     asyncio.run(go())
 
 
+def test_simple_profile_shows_the_eight_job_tools_on_the_wire(mock_service, free_port):
+    """What `--mcp-profile simple` does, asserted where it matters: on the wire.
+
+    The flag sets `mcp.profile`, which is the one place `StudioServer` reads the toolset from, so
+    this is the whole path minus argparse. Hiding is ergonomics and not access control — the
+    thirteen withheld names still answer to an agent that guesses them — so the claim under test
+    is exactly "`tools/list` offers eight", and nothing more.
+    """
+    from animetext_studio.core.config import McpConfig
+    from animetext_studio.mcp.server import StudioServer
+    from animetext_studio.mcp.tools import SIMPLE_TOOLS
+
+    server = StudioServer(mock_service, McpConfig(enabled=True, transport="streamable-http",
+                                                  host="127.0.0.1", port=free_port(),
+                                                  profile="simple"))
+    info = server.start()
+    try:
+        async def go():
+            async with _session(info["url"]) as session:
+                return sorted(t.name for t in (await session.list_tools()).tools)
+        seen = asyncio.run(go())
+    finally:
+        server.stop()
+
+    assert set(seen) == set(SIMPLE_TOOLS), f"a simple session was shown {sorted(set(seen) - set(SIMPLE_TOOLS))}"
+    assert len(seen) == 8
+
+
 def _session(url: str, token: str | None = None):
     """ClientSession over streamable-http, as an async context manager."""
     import contextlib

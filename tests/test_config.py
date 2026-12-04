@@ -216,6 +216,28 @@ class TestPrecedence:
         assert cfg.detection.iou_threshold == 0.42
         assert cfg.mcp.port == 9999
 
+    def test_mcp_profile_flag_selects_the_toolset(self):
+        """`--mcp-profile simple` is how an operator narrows a session at launch.
+
+        The toolset is privileged inside the server (no agent may set it for itself), so before
+        this flag the only ways in were the config file and the panel field. These three assert
+        the flag exists, lands, and beats a file without corrupting it.
+        """
+        assert cli_overrides(parse_args(["--mcp-profile", "simple"]))["mcp"] == {"profile": "simple"}
+        assert resolve_config(parse_args(["--mcp-profile", "simple"])).mcp.profile == "simple"
+
+    def test_mcp_profile_flag_beats_file_and_is_not_written_back(self, tmp_path):
+        path = tmp_path / "cfg.json"
+        save_config_file(AppConfig.default().merged({"mcp": {"profile": "full"}})[0], path)
+        cfg = resolve_config(parse_args(["--config", str(path), "--mcp-profile", "simple"]))
+        assert cfg.mcp.profile == "simple"                     # CLI outranks the file
+        on_disk = json.loads(path.read_text(encoding="utf-8")).get("mcp", {})
+        assert on_disk.get("profile", "full") == "full"        # a one-run flag stays a one-run flag
+
+    def test_mcp_profile_rejects_an_unknown_toolset(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--mcp-profile", "medium"])
+
     def test_transport_none_disables(self):
         patch = cli_overrides(parse_args(["--mcp-transport", "none"]))
         assert patch["mcp"] == {"transport": "none", "enabled": False}

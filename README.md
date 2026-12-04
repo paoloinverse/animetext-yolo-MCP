@@ -639,9 +639,13 @@ into a session whose transcript will repeat it.
 
 The default is still `full`, because one registry currently serves both the remote session and the
 window's own bridge — flipping the default would strip the local panel of its canvas and save tools.
-Opt in with `{"mcp": {"profile": "simple"}}` in the config or on the command line, or — without
-editing a file — with the panel's **MCP server → Agent toolset** field and *Apply toolset*, which
-rebuilds the running server (connected harnesses reconnect and list again).
+Opt in with `{"mcp": {"profile": "simple"}}` in the config, for one run alone with
+`--mcp-profile simple` on the command line, or — without editing a file — with the panel's
+**MCP server → Agent toolset** field and *Apply toolset*, which rebuilds the running server
+(connected harnesses reconnect and list again). The flag outranks the config file for that run and
+is never written back to it, so a throwaway session cannot leave the next operator with a toolset
+they did not choose. `--dump-mcp-tools` keeps describing all twenty-one whatever the profile is: a
+document about what exists should not shrink to what one session is shown.
 
 | `paths.hf_cache_dir` | `null` | | `null` = HF default (`HF_HOME`) |
 | `paths.last_image_dir` / `paths.export_dir` | `null` | | remembered by the file dialogs |

@@ -299,7 +299,7 @@ PRIVILEGED_PATHS: tuple[tuple[str, ...], ...] = (
 _PRIVILEGED_WHERE = {
     "weights.hf_token": "the HF token field in the panel, $HF_TOKEN, a token file, or --hf-token",
     "mcp.auth_token": "the config file or the server's command line, before it starts",
-    "mcp.profile": "the config file or the server's command line, before it starts",
+    "mcp.profile": "the config file, the panel's Agent toolset field, or --mcp-profile at startup",
 }
 
 

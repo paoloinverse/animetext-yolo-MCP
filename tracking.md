@@ -2356,3 +2356,97 @@ the store/no-store rule, dash→tick on reading, and the dialog's start director
 cwd it must not use. `test_no_secret_travels_in_the_tree` also earned its keep again: it caught the
 throwaway push-helper file I left in the workspace a second time, which is now deleted and is the
 reason pushes go through a credential file outside the tree.
+
+## 2026-12-04 — the toolset commit reached GitHub, and two of my own findings were wrong
+
+**`78d545b` is now `origin/main`** (`b0ff45a..78d545b`), verified against the remote rather than assumed:
+`git ls-remote refs/heads/main` answers `78d545b54ddcff985742eee88a5f9d959a80bc8b`, which is local HEAD.
+The November PAT was rejected outright (`Invalid username or token`), and nothing else in the sandbox
+could authenticate — no helper, no `~/.git-credentials`, no `gh`. The current token lives in
+`GH_token.txt` (0600) and the push went through an askpass helper that held no secret itself and was
+deleted in the same session. The expired token was scrubbed from the two workspace copies that still
+carried it. No tracked file has ever contained a PAT, and `test_no_secret_travels_in_the_tree` is what
+keeps it that way.
+
+**Tags are an open question, not a defect:** `ls-remote refs/tags` returns nothing, so every v0.2.x tag
+exists only on the workstation. GitHub has never seen one.
+
+**The OCR repo is not gated — my note of yesterday was wrong, and it is withdrawn.**
+`JustANormalTinkerer/hayai-ocr-v2.7-supernova` reports `"gated": false, "private": false`, and an
+anonymous HEAD on `model.safetensors` returns 302 to a CDN URL whose query carries
+`X-Xet-Cas-Uid=public`. So the line in `require_ocr_snapshot` — *"public repo, no token needed"*
+(`core/model_store.py:433`) — is accurate and stays exactly where it is. The gated one is the
+detection repo, `deepghs/AnimeText_yolo`: that is where the 401s come from, and where a cache left with
+metadata and no weight bytes strands an install.
+
+**A second claim of mine was wrong in the other direction.** I reported this machine as reproducing the
+metadata-only cache because `du -sh` called a repo with 80 MB of weights "104 KB". The blobs are Xet
+shared-store *symlinks* and `du` does not follow them; measured the way the app measures,
+`hf_cache.inspect_file`, all three variants read complete: yolo12m 80,709,725, yolo12s 37,199,730,
+yolo12n 10,502,045 bytes. Worth keeping as a rule — measure what the reader reads, not what `du`
+chooses to follow.
+
+**A default-config download, measured.** Fresh `HOME`, no CLI switches, stock `AppConfig()`
+(`yolo12m_animetext`, `offline=False`, `weights_local=""`), token discovered from a local token file:
+the gate returned `ok=True` in 5.4 s with **10,502,045 bytes** on disk at the default cache path. What
+this sandbox still cannot prove is any single file above ~100 MB — it refuses the write at ~128 MB,
+which is a limit of the test environment and not of the app.
+
+**Two sentences shipped with `78d545b` that point at a flag which does not exist.** README:642 offers
+"Opt in … *or on the command line*", and `_PRIVILEGED_WHERE["mcp.profile"]` in `mcp/tools.py` tells a
+rejected caller to use "the config file **or the server's command line**, before it starts". The MCP
+flags that exist are `--mcp-transport`, `--mcp-host`, `--mcp-port`, `--mcp-token`,
+`--dump-mcp-tools`. In plain words, a flag for this would mean: *start the server already showing an
+agent the smaller toolset, for one run, without editing any file* — which matters because
+`mcp.profile` is privileged and no agent may set it for itself, so today a one-off session has to be
+prepared by hand in the config or from the panel field. Two ways out, undecided: add
+`--mcp-profile {simple,full}` next to its siblings, or drop the command-line half of both sentences and
+name only the config file and the panel.
+
+**`results.autosave` over MCP is postponed by decision**, recorded here so it stops arriving as a bug.
+An agent's `set_config({"results", "autosave"}, true)` stays refused, with the existing reason — a
+remote session must not turn on writing into the operator's folder. A follow-up may decide that a tool
+carrying `"save": true` on its own call is the operator's consent for that one result; nothing has been
+changed towards that.
+
+**`PLAN.md` is superseded** and stays untouched as history: it still describes itself as v0.2.2 work
+while `pyproject.toml`, `__version__` and the tag are all 0.2.6. This file remains the record.
+
+## 2026-12-04 — `--mcp-profile`: the sentence that pointed at nothing now points at a flag
+
+The plan was to make good on two sentences that promised a command line nobody had written, and the
+shape fell out of the existing layering rather than being invented: an argument in the MCP group
+(`core/cli.py`, `choices=MCP_PROFILES` so an unknown toolset is refused by argparse before anything is
+started), one line in `core/config.py::cli_overrides` — `put("mcp", "profile", …)` beside its siblings,
+which puts it in the CLI layer that already outranks settings and `--config` — and the corrected advice
+string in `mcp/tools.py::_PRIVILEGED_WHERE`. Nothing about the server's own reading of the toolset
+moved: `StudioServer` still takes it from `self._config.profile` at the one place, so the flag is a new
+door into an existing room, not a second opinion about which tools exist.
+
+**Verified rather than assumed.** `--help` lists `--mcp-profile {simple,full}` and the epilog carries an
+example; three tests in `tests/test_config.py` pin that it lands, that it beats a config file *and is
+never written back to it*, and that `--mcp-profile medium` exits rather than guessing. The claim that
+matters — what a session sees — is asserted on the wire: a real SDK client against a live server started
+with `profile="simple"` gets exactly the eight of `SIMPLE_TOOLS`, no more (`test_simple_profile_shows_the
+eight_job_tools_on_the_wire`). And the flag through the real entry point, twice, mock engines:
+
+```
+--mcp-profile simple → [mcp] profile=simple: withheld 13 operator-only tool(s): detect, export_config, …
+without the flag     → no withholding at all (control run)
+```
+
+**One deliberate non-change.** `--dump-mcp-tools` still writes all twenty-one whatever the profile is.
+`catalog_document` already said why in its own comment — *a document about what exists must not shrink
+to whatever one profile happens to expose* — and a catalog that changed shape depending on who asked
+would break the test that compares the shipped `schemas/mcp-tools.json` against the code. README now
+states this outright, because the temptation to "fix" it will return.
+
+`README.md` and `docs/MCP.md` say what actually exists now: config key for permanence, flag for one run,
+panel field plus *Apply toolset* for a live server, and that an agent may not pick its own toolset at all.
+
+**Suite note for anyone reading the numbers.** A broad run over the touched surfaces came back 441
+passed with 8 failures and 2 errors, and every one of those is `RuntimeError: operator torchvision::nms
+does not exist` — this sandbox has `torch` in one site-packages tree and `torchvision` in another, so
+`import torchvision` fails on its own before any test code runs. Only tests that load real detection
+weights are affected; `tests/test_p8_qa.py`, which is what polices the README's claims about flags and
+config keys, passes 23/1-skipped with these edits in.

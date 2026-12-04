@@ -769,6 +769,9 @@ def cli_overrides(args: Any) -> dict[str, Any]:
         put("mcp", "transport", transport)
         patch.setdefault("mcp", {})["enabled"] = transport != "none"
     put("mcp", "auth_token", getattr(args, "mcp_token", None))
+    # The toolset a session is shown, settable for one run. It stays privileged *through* the
+    # server (no agent may demote itself); this flag is the operator saying it at launch.
+    put("mcp", "profile", getattr(args, "mcp_profile", None))
     put("paths", "hf_cache_dir", getattr(args, "hf_cache_dir", None))
     put("paths", "models_dir", getattr(args, "models_dir", None))
     if getattr(args, "offline", False):

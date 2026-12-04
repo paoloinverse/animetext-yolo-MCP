@@ -464,7 +464,10 @@ is safe to generate client bindings from.
   changes it back (`set_config`, an imported config, or a restart).
 * **Two toolsets.** `mcp.profile = "simple"` withholds the operator-side tools from `tools/list`
   for agents that get lost among twenty-one of them; the control panel's *MCP server → Agent
-  toolset* applies it to a running server (the harness reconnects and lists again).
+  toolset* applies it to a running server (the harness reconnects and lists again), and
+  `--mcp-profile simple` sets it for one run at launch. A session may not choose its own toolset:
+  `mcp.profile` is a privileged path, so an agent cannot demote itself into blindness — the choice
+  belongs to whoever starts the process.
 * The server binds loopback and does not encrypt. Anything beyond loopback needs a bearer
   secret and a reverse proxy — on the P8 list, together with a startup warning when the bind
   address is not loopback.

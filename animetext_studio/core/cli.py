@@ -11,7 +11,7 @@ import re
 from typing import Optional, Sequence
 
 from .. import APP_NAME, __version__
-from .config import MCP_TRANSPORTS
+from .config import MCP_PROFILES, MCP_TRANSPORTS
 
 _DEVICE_RE = re.compile(r"^(auto|cpu|cuda(:[0-9]+)?)$")
 
@@ -73,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  animetext-studio --dump-default-config\n"
             "  animetext-studio --config my.json --model yolo12x_animetext --score 0.425\n"
             "  animetext-studio --mcp-host 0.0.0.0 --mcp-port 9000 --mcp-token secret\n"
+            "  animetext-studio --headless --serve --mcp-profile simple   (agents see the 8 job tools)\n"
             "  python scripts/fetch_models.py --all          # vendor weights into <package>/models\n"
             "  animetext-studio --model-status               # what is installed on premises\n"
             "  animetext-studio --doctor                     # why this machine cannot run it\n"
@@ -131,6 +132,9 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--mcp-host", metavar="ADDR", help="MCP bind address (default 127.0.0.1)")
     mcp.add_argument("--mcp-port", metavar="N", type=_port_arg, help="MCP bind port (default 8765)")
     mcp.add_argument("--mcp-token", metavar="TOKEN", help="optional bearer token required from MCP clients")
+    mcp.add_argument("--mcp-profile", choices=MCP_PROFILES,
+                     help="tools an MCP session is shown: 'simple' keeps the eight job tools and "
+                          "withholds the operator-side ones (default: config mcp.profile, which is 'full')")
     mcp.add_argument("--dump-mcp-tools", nargs="?", const="-", metavar="PATH",
                      help="write the machine-readable MCP tool catalog (JSON) to PATH, "
                           "or to stdout with '-', and exit")
