@@ -25,7 +25,7 @@ def _print_error(err: StudioError) -> None:
     print(json.dumps({"error": err.to_dict()}, ensure_ascii=False), file=sys.stderr)
 
 
-def _weights_action(args, config, *, install: bool) -> int:
+def _weights_action(args, config, *, install: bool, ocr: bool = False) -> int:
     """`--verify-weights` / `--install-weights` (P13.1, renamed in P17.5): the disk's verdict.
 
     Verify is a read. Install is that same read and then the two actions the live run asked to
@@ -48,6 +48,8 @@ def _weights_action(args, config, *, install: bool) -> int:
         fetch=install and not config.paths.offline,
         token=args.hf_token,
         finish_partial=install,
+        with_ocr=True,                 # always reported; a job needs both weight sets (P17.2)
+        fetch_ocr=bool(install and ocr),
         local_dir=weights_gate.resolve_local_dir(local))
     for line in weights_gate.screen_lines(report):
         print(line)
@@ -55,7 +57,7 @@ def _weights_action(args, config, *, install: bool) -> int:
         print(f"  removed {path}")
     if args.verbose:
         print(json.dumps(report.as_dict(), indent=2, ensure_ascii=False))
-    return 0 if report.ok else EXIT_CODES[ErrorCode.MODEL_NOT_FOUND]
+    return 0 if (report.job_ready if ocr else report.ok) else EXIT_CODES[ErrorCode.MODEL_NOT_FOUND]
 
 
 def _doctor_action(args, config) -> int:
@@ -351,7 +353,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # bytes behind it still answers a query. Verify reads; repair reads and acts, once.
     if getattr(args, "verify_weights", False) or getattr(args, "install_weights", False):
         return _weights_action(args, config,
-                               install=bool(getattr(args, "install_weights", False)))
+                               install=bool(getattr(args, "install_weights", False)),
+                               ocr=bool(getattr(args, "ocr", False)))
 
     # The doctor (P9.5) runs before anything that could load a model: it is read-only,
     # offline-safe and never imports a backend. Its exit code is the one the next real

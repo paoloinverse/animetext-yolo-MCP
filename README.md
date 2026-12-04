@@ -218,8 +218,16 @@ without being named on the status line.
 ```bash
 animetext-studio --verify-weights               # read-only: what the disk actually holds
 animetext-studio --install-weights              # same, then clean + fetch + finish a partial
+animetext-studio --verify-weights --ocr         # judge the OCR snapshot too (pinned revision)
+animetext-studio --install-weights --ocr        # …and fetch it (public repo, no token)
 animetext-studio --no-weights-check             # launch without it
 ```
+
+Both weight sets are reported every time — detection and the OCR snapshot — because a job needs
+the pair. Only detection counts for the exit code unless `--ocr` is named, and only
+`--install-weights --ocr` downloads the OCR snapshot: a launch reports, an operator gesture
+installs. The OCR check is made *at the pinned revision*, so a cache holding some other commit of
+that repo is reported as another model rather than as ready.
 
 `--verify-weights` exits 0 when every variant has bytes a job can run on and 12
 (`MODEL_NOT_FOUND`) otherwise, so a CI job can gate on it without reading prose. Both flags name
@@ -483,6 +491,7 @@ animetext-studio [flags]            # default action: the GUI
 | `--verify-weights` | — | read the detection weights off the **disk** (not the hub's index), print the verdict and exit; 0 ready, 12 not — downloads nothing |
 | `--install-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
 | `--repair-weights` | — | the pre-v0.2.7 spelling of `--install-weights`; still accepted, hidden from `--help` |
+| `--ocr` | — | with the two above: also judge the OCR snapshot, and (for install) fetch it at the pinned revision |
 | `--no-weights-check` | off | skip the startup weights check when the GUI opens |
 | `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, **the free VRAM on the card `ocr.device` points at and whether the model fits there**, **where results go and whether that folder is writable**, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
 | `--dump-default-config` | — | print the built-in defaults and exit |

@@ -163,6 +163,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help=argparse.SUPPRESS)
     hf.add_argument("--no-weights-check", action="store_true",
                     help="do not run the startup weights check when the GUI opens")
+    hf.add_argument("--ocr", action="store_true",
+                    help="with --verify-weights/--install-weights: also judge the OCR snapshot, "
+                         "and (for install) fetch it at the pinned revision. The startup check "
+                         "always reports both sets; this flag decides whether OCR counts for the "
+                         "exit code and whether it is downloaded.")
     hf.add_argument("--doctor", action="store_true",
                     help="read-only environment report — the Python floor, the imgutils "
                          "import-time pip install, the numpy pin, torch/CUDA, the bundle, the "

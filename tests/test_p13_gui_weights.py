@@ -123,3 +123,27 @@ class TestTheLaunchPath:
         assert window._download_calls[0]["file"] == "yolo12l_animetext/model.onnx"
         assert "hf_readtoken" not in window._config.to_json()
         window.close()
+
+    def test_a_missing_ocr_snapshot_is_offered_when_detection_is_ready(
+            self, qtbot, tmp_path, monkeypatch):
+        """P17.2: saying "ready" about half a job would be a lie, and the other half gets an offer.
+
+        Detection can be complete while the OCR snapshot is absent — the state a fresh clone is in
+        after the gate fetched the gated weights. The hint must name that gap and carry the fetch
+        link, instead of the early return that used to stop at "detection weights ready".
+        """
+        window = _window(tmp_path, monkeypatch)
+        report = wg.Report(variants=("yolo12l_animetext",), with_ocr=True)
+        report.states["yolo12l_animetext"] = wg.READY
+        report.files.append(wg.FileVerdict("yolo12l_animetext", "model.onnx",
+                                          "complete", where=wg.BUNDLE))
+        report.ocr_state = "missing"
+        report.ocr_note = "not on this machine; the first page downloads it (public repo)"
+        report.ocr_fixable = True
+
+        window._on_weights_check(report)
+        hint = window.panel.weights_hint.text()
+        assert "ocr" in hint.lower(), hint
+        assert "href=" in hint, hint                     # the offer, not a sentence to retype
+        assert wg.gui_action_for(report) == ("fetch the OCR weights", "ocr-fetch")
+        window.close()

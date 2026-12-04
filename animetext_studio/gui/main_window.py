@@ -815,7 +815,8 @@ class MainWindow(QMainWindow):
 
     # -- the weights gate (P13.1) ------------------------------------------
 
-    def start_weights_check(self, *, finish_partial: bool = False) -> bool:
+    def start_weights_check(self, *, finish_partial: bool = False,
+                            fetch_ocr: bool = False) -> bool:
         """Prove the detection weights are really on disk, before a job could be run.
 
         :func:`animetext_studio.core.weights_gate.ensure_weights` on a worker thread: the disk
@@ -843,6 +844,8 @@ class MainWindow(QMainWindow):
                     fetch=not cfg.paths.offline,
                     token=token,
                     finish_partial=finish_partial,
+                    with_ocr=True,          # a job needs both sets; report them together (P17.2)
+                    fetch_ocr=fetch_ocr,
                     local_dir=weights_gate.resolve_local_dir(local))
             except Exception as exc:                                # noqa: BLE001
                 report = exc            # carried to the UI thread, never raised into a widget
@@ -873,10 +876,18 @@ class MainWindow(QMainWindow):
             self._say(f"{lines[0]} \u2014 removed {len(report.cleaned)} cache entr"
                       f"{'y' if len(report.cleaned) == 1 else 'ies'} that claimed weights "
                       f"without holding them")
-        if report.ok:
+        if report.ok and getattr(report, "ocr_state", "ready") in ("", "ready"):
             where = report.files[0].where if report.files else weights_gate.READY
             self.panel.set_weights_hint(f"detection weights ready \u2014 read from "
                                         f"{where}")
+            return
+        if report.ok:
+            # Detection is fine and the OCR snapshot is not (P17.2). Returning "ready" here
+            # would be true of half the job, and the offer is the other half.
+            self.panel.set_weights_hint(
+                f"[!] {(lines[-1] if lines else 'ocr weights missing')[:400]}",
+                weights_gate.gui_action_for(report))
+            self.panel.set_weights_destination_state(self.describe_weights_destination())
             return
         # The gate computes one next step; the panel turns it into a link rather than a
         # sentence the operator has to read, remember and type somewhere else (P13.1).
@@ -899,6 +910,10 @@ class MainWindow(QMainWindow):
                       "\u2014 grant the access request on the model page too, then press "
                       "Use token")
             self.panel.focus_hf_token()
+        elif key == "ocr-fetch":
+            self._say("fetching the OCR snapshot at the pinned revision \u2014 the public repo "
+                      "needs no token")
+            self.start_weights_check(fetch_ocr=True)
 
     # -- where the weights are kept (P13.3) ----------------------------------
 

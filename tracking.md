@@ -2558,5 +2558,46 @@ published catalog carrying `save`/`saved_to` on both tools without `save` being 
 regenerated. **191 passed, 1 skipped** across the P17 files plus `test_mcp_http` / `test_mcp_service` /
 `test_p8_qa` / `test_p10_interface` / `test_config`.
 
+## 2026-12-04 — P17.2: the gate reports both weight sets, and downloads the one you asked for
+
+A job needs detection weights and the OCR snapshot. The gate knew about the first and was silent
+about the second, so a fresh clone with no network discovered the gap from a failed page rather
+than from the launch — and the only exit was a script name the GUI printed but could not run.
+
+`check_ocr_weights()` applies the rules the detection check already earned: the bundle first
+(that is the directory the engine opens), then the hub cache **at `OCR_REVISION`** — a snapshot of
+another commit is another model, and calling it ready is exactly the false assurance the
+byte-reader exists to remove. It returns one of `ready` / `missing` / `wrong-revision` plus a
+sentence, and the wrong-revision sentence names the flag that fixes it.
+
+Reported always, fetched on a gesture: `ensure_weights(..., with_ocr=True, fetch_ocr=False)` is
+what the GUI launch and both CLI flags now use, so one verdict carries both sets. `--ocr` decides
+two things and nothing else — whether OCR counts toward the exit code, and whether
+`--install-weights` may download it. `Report.job_ready` is the honest composite: detection ready,
+and OCR either ready or fetchable by `transformers` itself (public repo, downloaded on first use).
+Offline plus missing OCR is not job-ready, and the line says why.
+
+**The GUI had a half-truth to fix, found while wiring it:** `_on_weights_check` returned early on
+`report.ok`, so a window whose detection was fine and whose OCR snapshot was absent would say
+"detection weights ready" and never offer the fetch. It now falls through to an offer when the gap
+is the OCR set — `("fetch the OCR weights", "ocr-fetch")` — and that key re-runs the check with
+`fetch_ocr=True`.
+
+Measured here (OCR bundled, 634,982,370 bytes):
+
+```
+--verify-weights           -> exit 0 | 1 of 1 variants ready | ocr: ready — from the bundle (634,982,370 bytes)
+--verify-weights --ocr     -> exit 0 | same two lines
+--install-weights --ocr    -> exit 0 | same two lines (nothing to fetch)
+```
+
+Tests: 13 in `tests/test_p17_ocr_gate.py` (all four states, the pinned revision accepted and a
+different commit refused, looking never touching the network, fetching passing `revision=OCR_REVISION`
+and then re-reading the disk, an offline fetch refused rather than attempted, both screen lines,
+`job_ready` both ways, and the panel offer), plus one GUI test for the early-return fix.
+**212 passed, 1 skipped** across the P17 files and the QA/CLI/gate/GUI suites they touch.
+README documents `--ocr` and the report-both/install-on-gesture rule.
+
+
 
 

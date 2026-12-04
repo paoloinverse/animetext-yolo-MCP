@@ -87,7 +87,8 @@ __all__ = [
 
 def _download(repo_id: str, filename: str, token: str | None,
               cache_dir: Path | None, progress: Callable[..., Any] | None = None,
-              local_dir: Path | None = None) -> Path | None:
+              local_dir: Path | None = None,
+              revision: str | None = None) -> Path | None:
     """The only network call this module makes. Everything else is the filesystem.
 
     Returns wherever the library says the file landed, or ``None``. Whether that is a lie is
@@ -97,6 +98,8 @@ def _download(repo_id: str, filename: str, token: str | None,
     from huggingface_hub import hf_hub_download
 
     kwargs: dict[str, Any] = {"repo_id": repo_id, "filename": filename}
+    if revision:
+        kwargs["revision"] = revision          # the OCR snapshot is pinned; do not drift
     if token:
         kwargs["token"] = token
     if local_dir is not None:
@@ -257,6 +260,13 @@ class Report:
     #: line a verify-only run ends on the word "absent" and leaves the operator to guess
     #: that `--install-weights` is the sentence that follows it.
     next_step: list[str] = field(default_factory=list)
+    #: P17.2: the OCR weight set, reported in the same verdict because a job needs both.
+    #: ``ocr_state`` is "ready" | "missing" | "wrong-revision"; ``ocr_fixable`` means a
+    #: fetch would help *and* the network is available to do it.
+    with_ocr: bool = False
+    ocr_state: str = ""
+    ocr_note: str = ""
+    ocr_fixable: bool = False
 
     @property
     def ok(self) -> bool:
@@ -264,6 +274,24 @@ class Report:
 
         return bool(self.variants) and all(
             self.states.get(v) == READY for v in self.variants)
+
+    @property
+    def job_ready(self) -> bool:
+        """Detection ready, and OCR either ready or fetchable by the loader itself.
+
+        The two sets differ in who fetches them: detection is gated, so nothing loads without
+        a token and the gate must fetch; the OCR repo is public, and ``transformers`` downloads
+        it on first use. So a missing OCR snapshot online is not a blocked job — and offline it
+        is exactly that, because there is nobody left to fetch it.
+        """
+
+        if not self.ok:
+            return False
+        if not self.with_ocr:
+            return True
+        if self.ocr_state == "ready":
+            return True
+        return bool(self.ocr_fixable and not self.offline)
 
     def summary(self) -> str:
         """One word, in the order the operator has to deal with the problems."""
@@ -366,6 +394,9 @@ def gui_action_for(report: Report) -> tuple[str, str] | None:
         return ("add a Hugging Face read token", "token")
     if report.denied:
         return ("check the token", "token")
+    if getattr(report, "with_ocr", False) and report.ocr_state not in ("", "ready") \
+            and report.ocr_fixable:
+        return ("fetch the OCR weights", "ocr-fetch")
     return None
 
 
@@ -374,11 +405,17 @@ def screen_lines(report: Report) -> list[str]:
 
     bad, total = report.counts()
     if bad == 0:
-        return [f"{total} of {total} variants ready"]
-    lines = [f"{bad} of {total} variants cannot run a job"]
-    for line in report.human_lines():
-        if line not in lines:
-            lines.append(line)
+        lines = [f"{total} of {total} variants ready"]
+    else:
+        lines = [f"{bad} of {total} variants cannot run a job"]
+        for line in report.human_lines():
+            if line not in lines:
+                lines.append(line)
+    if getattr(report, "with_ocr", False):
+        detail = f"ocr: {report.ocr_state}"
+        if report.ocr_note:
+            detail += f" — {report.ocr_note}"
+        lines.append(detail)
     return lines
 
 
@@ -515,6 +552,106 @@ def _attempt(report: Report, variant: str, verdict: FileVerdict, *, token: str |
     return READY if verdict.state == hf_cache.COMPLETE else FAILED
 
 
+# ------------------------------------------------------------------- P17.2 the OCR set
+
+#: The name OCR verdicts are filed under, so one Report can carry both weight sets.
+OCR_SUBJECT = "ocr"
+
+
+def _ocr_required() -> tuple[str, ...]:
+    from .model_store import OCR_REQUIRED_FILES
+
+    return tuple(OCR_REQUIRED_FILES)
+
+
+def _ocr_pinned() -> str:
+    from .model_store import OCR_REVISION
+
+    return str(OCR_REVISION)
+
+
+def _from_pinned_revision(state: Any, revision: str) -> bool:
+    """Did these bytes come from the pinned commit? Another commit is another model."""
+
+    where = str(getattr(state, "link", None) or getattr(state, "blob", None) or "")
+    return f"/{revision}/" in where or f"/{revision[:12]}" in where
+
+
+def check_ocr_weights(store: Any = None, *, cache_dir: Path | str | None = None,
+                      offline: bool = False, fetch: bool = False,
+                      local_dir: Path | None = None,
+                      progress: Callable[..., Any] | None = None
+                      ) -> tuple[list[FileVerdict], str, str]:
+    """The OCR snapshot, judged the way the detection weights are: the disk, then the pin.
+
+    Returns ``(verdicts, state, note)`` with state one of ``ready``, ``missing`` or
+    ``wrong-revision``. The bundle wins because it is the directory the engine opens; the hub
+    cache is checked *at* ``OCR_REVISION``, because a snapshot of another commit is not this
+    model and calling it ready would be the false assurance the detection check exists to
+    remove. Fetching happens only when ``fetch`` says so: the startup check reports, an
+    operator gesture installs.
+    """
+
+    from .model_store import OCR_REPO
+
+    revision = _ocr_pinned()
+    files = _ocr_required()
+    verdicts: list[FileVerdict] = []
+
+    try:
+        bundled = bool(store is not None and store.has_ocr_snapshot())
+    except Exception:                                    # noqa: BLE001 - a check never raises
+        bundled = False
+    if bundled:
+        total = 0
+        try:
+            total = sum((Path(store.ocr_dir()) / name).stat().st_size for name in files)
+        except (OSError, AttributeError):
+            pass
+        for name in files:
+            verdicts.append(FileVerdict(OCR_SUBJECT, name, hf_cache.COMPLETE, where=BUNDLE))
+        return verdicts, "ready", f"from the bundle ({total:,} bytes)"
+
+    root = hf_cache.cache_root(cache_dir)
+
+    def look() -> list[tuple[str, Any]]:
+        return [(name, hf_cache.inspect_file(OCR_REPO, name, cache_dir=root,
+                                             revisions=(revision,))) for name in files]
+
+    states = look()
+    missing = [name for name, st in states
+               if not (st.usable and _from_pinned_revision(st, revision))]
+    if missing and fetch and not offline:
+        for name in missing:
+            try:
+                _download(OCR_REPO, name, None, root, progress, local_dir=local_dir,
+                          revision=revision)
+            except Exception:                            # noqa: BLE001 - verdicts follow
+                pass
+        states = look()
+
+    wrong = [name for name, st in states if st.usable and not _from_pinned_revision(st, revision)]
+    total = sum(st.size for _, st in states)
+    for name, st in states:
+        pinned = st.usable and _from_pinned_revision(st, revision)
+        verdicts.append(FileVerdict(
+            OCR_SUBJECT, name, hf_cache.COMPLETE if pinned else st.state,
+            where=CACHE if st.usable else NOWHERE, size=st.size,
+            note="" if pinned else (
+                f"cached at a different commit; ocr is pinned to {revision[:12]}"
+                if st.usable else "")))
+    if all(st.usable and _from_pinned_revision(st, revision) for _, st in states):
+        return verdicts, "ready", f"from the hub cache at {revision[:12]} ({total:,} bytes)"
+    if wrong:
+        return verdicts, "wrong-revision", (
+            f"the cache holds {', '.join(wrong)} at a different commit; ocr is pinned to "
+            f"{revision[:12]} — `--install-weights --ocr` fetches the right one")
+    return verdicts, "missing", (
+        "not on this machine; the first page downloads it (public repo, no token)"
+        if not offline else
+        "not on this machine and the network is off — `--install-weights --ocr`")
+
+
 def ensure_weights(variants: Iterable[str] | None = None, *,
                    store: Any = None,
                    offline: bool | None = None,
@@ -525,6 +662,8 @@ def ensure_weights(variants: Iterable[str] | None = None, *,
                    cache_dir: Path | str | None = None,
                    repo_id: str = REPO_ID,
                    sidecars: bool = False,
+                   with_ocr: bool = False,
+                   fetch_ocr: bool = False,
                    progress: Callable[..., Any] | None = None) -> Report:
     """Check the weights on disk, clean what is a lie, fetch at most once what is missing.
 
@@ -687,6 +826,18 @@ def ensure_weights(variants: Iterable[str] | None = None, *,
             report.states[variant] = FAILED
             continue
         report.states[variant] = READY
+
+    if with_ocr:
+        # P17.2: a job needs both weight sets, so one verdict reports both. The OCR snapshot is
+        # reported always and fetched only when the caller asked for it (`--install-weights
+        # --ocr`, the panel's offer) — a window opening is not consent to spend a download.
+        report.with_ocr = True
+        ocr_verdicts, ocr_state, ocr_note = check_ocr_weights(
+            store, cache_dir=cache_dir, offline=offline, fetch=fetch_ocr,
+            local_dir=local_dir, progress=progress)
+        report.files.extend(ocr_verdicts)
+        report.ocr_state, report.ocr_note = ocr_state, ocr_note
+        report.ocr_fixable = ocr_state != "ready" and not offline
 
     return report
 
