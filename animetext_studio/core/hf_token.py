@@ -231,6 +231,12 @@ class hub_env:
     instruction to fetch, that policy is the only thing standing in the way, so it is
     lifted for the attempt. Without a token the flag stays up: an offline refusal beats
     a 401, and a 401 is what leaves a machine believing it has a model it does not have.
+
+    The token itself is exported too (P17.1): ``transformers`` and ``huggingface_hub``
+    read ``HF_TOKEN`` / ``HUGGING_FACE_TOKEN`` from the environment and nowhere else,
+    so a token that reached the weights gate but not the job was a credential the
+    operator had given and the download path could not see. Both names are saved and
+    restored, so a job cannot leak a token into the next one.
     """
 
     __slots__ = ("_saved", "_token")
@@ -240,9 +246,12 @@ class hub_env:
         self._token = (token or "").strip()
 
     def __enter__(self) -> "hub_env":
-        for name in ("HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_ENABLE_HF_TRANSFER"):
+        for name in ("HF_TOKEN", "HUGGING_FACE_TOKEN", "HF_HUB_OFFLINE",
+                     "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_ENABLE_HF_TRANSFER"):
             self._saved.append((name, os.environ.get(name)))
         if self._token:
+            os.environ["HF_TOKEN"] = self._token
+            os.environ["HUGGING_FACE_TOKEN"] = self._token
             os.environ["HF_HUB_OFFLINE"] = "0"
         os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
         os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"

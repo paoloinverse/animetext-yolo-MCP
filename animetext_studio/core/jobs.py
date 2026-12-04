@@ -30,6 +30,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Optional, Union
 
+from .hf_token import find_token, hub_env
 from .pipeline import Pipeline
 from .types import ErrorCode, JobProgress, JobState, PipelineResult, StudioError
 
@@ -321,13 +322,40 @@ class JobManager:
 
     # -- worker -------------------------------------------------------------
 
+    def _job_token(self) -> Optional[str]:
+        """The credential this job may use, or ``None``. Never prompts, never probes (P17.1).
+
+        The panel's HF field is handed to the engines and never written into config (D11), so it
+        is read from the engine first; otherwise the same discovery the weights gate uses —
+        ``$HF_TOKEN``, the remembered file, a local token file, a ``huggingface-cli login``.
+
+        An offline configuration gets ``None`` on purpose: ``paths.offline`` means no hub call at
+        all, and a token would only lift the very policy the operator asked for. The cost is that
+        an offline job does not export a token it cannot use.
+        """
+
+        config = getattr(self.pipeline, "config", None)
+        if config is not None and bool(getattr(config.paths, "offline", False)):
+            return None
+        explicit = getattr(self.detection, "hf_token", None)
+        if explicit:
+            return str(explicit)
+        try:
+            token, _source = find_token()
+        except Exception:                                     # noqa: BLE001 - a job must run
+            return None
+        return token
+
     def _run(self, job_id: str, work: Callable[[Any, threading.Event], Any],
              cancel: threading.Event, kind: str = "run") -> None:
         def on_progress(stage: str, percent: float, message: str) -> None:
             self._update(job_id, stage, percent, message)
 
         try:
-            result = work(on_progress, cancel)
+            # P17.1: the job runs with the credential the operator gave, in the environment the
+            # hub libraries actually read, and without it again the moment the job settles.
+            with hub_env(self._job_token()):
+                result = work(on_progress, cancel)
         except StudioError as exc:
             self._finish(job_id, JobState.CANCELLED if exc.code is ErrorCode.CANCELLED
                          else JobState.ERROR, error=exc,

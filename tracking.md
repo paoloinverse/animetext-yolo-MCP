@@ -2481,3 +2481,40 @@ Also repointed: the two strings in `weights_gate.py` that tell an operator what 
 `--install-weights`, since advice is the one place a renamed flag must never be stale.
 `tests/test_cli.py` + `tests/test_p8_qa.py`: **60 passed, 1 skipped**.
 
+## 2026-12-04 — P17.1: the job finally sees the token the operator gave
+
+`hub_env` existed to hold a credential for the duration of a hub call, and it never held one: it
+saved and restored `HF_HUB_OFFLINE`, the telemetry flag and the transfer flag, and a token argument
+only lifted the offline policy. Nothing in the package wrote `HF_TOKEN` anywhere, so
+`transformers`/`huggingface_hub` — which read the environment and nothing else — were blind to a
+token the panel had accepted and the weights gate had used. The OCR repo being public is the only
+reason this never bit.
+
+Two changes, both small:
+
+* `hub_env` now exports `HF_TOKEN` and `HUGGING_FACE_TOKEN` for its lifetime and restores both —
+  including a value that was already there, and including when the body raises. The docstring says
+  why the second name exists (older libraries) and why restoration matters more than export.
+* `JobManager._job_token()` resolves the credential in the order the app already trusts: the engine's
+  explicit token (the panel's field, handed over without ever entering config — D11), then
+  `find_token()` (env, remembered file, local token file, `huggingface-cli login`). `_run` wraps the
+  job in `hub_env(...)`, so `run`, `run_file`, `run_bytes`, `reocr_blocks` and warm-ups all inherit
+  it — there is one worker thread and one funnel, which is why this is one line rather than six.
+
+**A decision worth naming:** an offline configuration gets `None`, not the token. `paths.offline`
+means no hub call at all, and exporting a token would lift the very policy the operator set —
+`hub_env` clears `HF_HUB_OFFLINE` whenever it has a token. A job that cannot use a credential does
+not get one.
+
+**Concurrency note, in the code:** `os.environ` is process-global, so this is safe *because* the
+manager is single-flight (D43). If queuing ever lands, the window has to be revisited — that is
+written into `_job_token`'s docstring rather than left in a commit message.
+
+Verified: 9 tests in `tests/test_p17_job_token.py` (export and restore, a pre-existing value
+restored rather than cleared, exception safety, panel token visible inside the job and absent after,
+discovered token used when the panel gave none, no token anywhere sets nothing, a failing lookup
+does not stop the job, and the offline case keeps its policy), plus **155 passed** across
+`test_jobs` / `test_cli` / `test_config` / `test_mcp_service`, and a real headless run
+(`--headless --mock --image examples/sample_page.png --run`) still writes its 5-block document.
+
+
