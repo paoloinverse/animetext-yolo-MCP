@@ -13,6 +13,28 @@ from animetext_studio.core.types import EXIT_CODES, ErrorCode
 
 
 class TestParser:
+    def test_the_weights_installer_has_one_name_in_help(self, capsys):
+        """P17.5: a new operator finds `--install-weights`, and the old spelling is silent.
+
+        The rename exists because `--repair-weights` was the only door that *fetches*, and its
+        name describes a repair — so the person who just installed the app read "not ready"
+        and had no flag that sounded like "install". The alias stays for scripts; "silent"
+        means absent from `--help`, not absent from the parser.
+        """
+        with pytest.raises(SystemExit) as ei:
+            main(["--help"])
+        assert ei.value.code == 0
+        out = capsys.readouterr().out
+        assert "--install-weights" in out
+        assert "--repair-weights" not in out
+
+    def test_both_spellings_are_the_same_option(self):
+        from animetext_studio.core.cli import parse_args
+
+        assert parse_args(["--install-weights"]).install_weights is True
+        assert parse_args(["--repair-weights"]).install_weights is True   # hidden alias, one dest
+        assert parse_args([]).install_weights is False
+
     def test_help(self, capsys):
         with pytest.raises(SystemExit) as ei:
             main(["--help"])

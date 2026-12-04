@@ -111,7 +111,7 @@ module — `_download` as the single network seam, `expected_sizes` from the man
 |---|---|---|
 | P13.1 startup gate | **done** | `core/weights_gate.py::ensure_weights`, `MainWindow.start_weights_check`, `--verify-weights` / `--repair-weights` / `--no-weights-check` |
 | P13.2 offer to finish a partial | **done** | `gui_action_for` → panel link → `_on_weights_action("resume")`, which re-runs with `finish_partial=True` |
-| P13.3 local models folder | **done as a config key** | `paths.weights_local` (+ schema, + gate, + `migrate_to_local_dir`). No GUI widget yet |
+| P13.3 local models folder | **done, panel included** | `paths.weights_local` (+ schema, + gate, + `migrate_to_local_dir`), and the destination controls in the window (`describe_weights_destination`, `set_weights_destination_state`, reveal/move/migrate actions), which landed in `39b69db` |
 | P13.4 surface the verdict | **done** | status line, panel hint with a clickable offer, `--verify-weights` exit codes 0 / 12 |
 
 What the byte reader had to learn, all of it measured rather than assumed:

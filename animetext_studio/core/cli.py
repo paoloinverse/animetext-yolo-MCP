@@ -75,7 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
             "  animetext-studio --mcp-host 0.0.0.0 --mcp-port 9000 --mcp-token secret\n"
             "  animetext-studio --headless --serve --mcp-profile simple   (agents see the 8 job tools)\n"
             "  python scripts/fetch_models.py --all          # vendor weights into <package>/models\n"
-            "  animetext-studio --model-status               # what is installed on premises\n"
+            "  animetext-studio --verify-weights               # read-only: what the disk holds\n"
+            "  animetext-studio --install-weights              # same, then clean + fetch + finish\n"
             "  animetext-studio --doctor                     # why this machine cannot run it\n"
             "  animetext-studio --offline --model yolo12m_animetext ...   # no network at all\n"
             "  animetext-studio --headless --image page.png --run --out result.json   (Part 4)\n"
@@ -151,11 +152,15 @@ def build_parser() -> argparse.ArgumentParser:
     hf.add_argument("--verify-weights", action="store_true",
                     help="read the detection weights off the disk (never the hub's opinion), "
                          "print the verdict and exit. Reads nothing, downloads nothing.")
-    hf.add_argument("--repair-weights", action="store_true",
+    hf.add_argument("--install-weights", action="store_true", dest="install_weights",
                     help="as --verify-weights, and act: remove cache metadata that claims "
                          "weights it does not hold, fetch what is missing with the token in "
                          "hand, and finish a stopped download. Partial bytes are never "
                          "deleted. Exit 0 ready, 12 (MODEL_NOT_FOUND) otherwise.")
+    # The old spelling, kept so scripts written before the rename keep working. Hidden from
+    # --help: one action, one name to learn, and the name says what it does (P17.5).
+    hf.add_argument("--repair-weights", action="store_true", dest="install_weights",
+                    help=argparse.SUPPRESS)
     hf.add_argument("--no-weights-check", action="store_true",
                     help="do not run the startup weights check when the GUI opens")
     hf.add_argument("--doctor", action="store_true",

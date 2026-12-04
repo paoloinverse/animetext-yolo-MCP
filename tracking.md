@@ -2450,3 +2450,34 @@ does not exist` — this sandbox has `torch` in one site-packages tree and `torc
 `import torchvision` fails on its own before any test code runs. Only tests that load real detection
 weights are affected; `tests/test_p8_qa.py`, which is what polices the README's claims about flags and
 config keys, passes 23/1-skipped with these edits in.
+
+## 2026-12-04 — P17.5: the door that fetches is now called Install
+
+The only flag that actually fetches weights was `--repair-weights`, which reads like maintenance.
+Someone who has just installed the app runs `--verify-weights`, is told "not ready", and has no flag
+whose name suggests *install* — the capability existed and was unfindable, which is the same defect
+as a missing one from where the operator stands.
+
+`--install-weights` is now the spelling in `--help`, the epilog and the README: fetch what is
+missing, finish what is partial, remove metadata that claims weights it does not hold. The behaviour
+is byte-for-byte the old one — `_weights_action(args, config, *, install=…)`, with `fetch=install and
+not offline` and `finish_partial=install`, so `--verify-weights` still reads and nothing else does.
+`--repair-weights` stays as a **hidden alias** on the same destination: scripts written yesterday
+keep working, and `--help` offers one name to learn. The README table carries the alias row with the
+pre-v0.2.7 note, because a deprecation nobody can see is just a rumour.
+
+Two tests in `tests/test_cli.py` hold it: `--help` contains `--install-weights` and not
+`--repair-weights`, and both spellings plus the bare case set the same option (True/True/False).
+Measured on this machine, where the weights are complete, all three invocations agree exactly:
+
+```
+--verify-weights   -> exit 0 | 1 of 1 variants ready
+--install-weights  -> exit 0 | 1 of 1 variants ready
+--repair-weights   -> exit 0 | 1 of 1 variants ready
+```
+
+Also repointed: the two strings in `weights_gate.py` that tell an operator what to run next
+(`--repair-weights` in a comment and in the "this is what would fix it" line) now name
+`--install-weights`, since advice is the one place a renamed flag must never be stale.
+`tests/test_cli.py` + `tests/test_p8_qa.py`: **60 passed, 1 skipped**.
+

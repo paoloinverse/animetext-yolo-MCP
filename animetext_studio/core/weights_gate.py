@@ -255,7 +255,7 @@ class Report:
     broken_bundle: list[str] = field(default_factory=list)
     #: Files a fetch would fix, when this run was only asked to look (P13.1). Without this
     #: line a verify-only run ends on the word "absent" and leaves the operator to guess
-    #: that `--repair-weights` is the sentence that follows it.
+    #: that `--install-weights` is the sentence that follows it.
     next_step: list[str] = field(default_factory=list)
 
     @property
@@ -314,7 +314,7 @@ class Report:
             lines.append(line)
         for name in self.next_step:
             lines.append(f"{name}: nothing usable on disk -- fetch it with "
-                         f"`python -m animetext_studio --repair-weights`"
+                         f"`python -m animetext_studio --install-weights`"
                          + ("" if self.token else
                             f", which needs a Hugging Face *read* token for {self.repo_id} "
                             f"(https://huggingface.co/settings/tokens, with the access "

@@ -217,7 +217,7 @@ without being named on the status line.
 
 ```bash
 animetext-studio --verify-weights               # read-only: what the disk actually holds
-animetext-studio --repair-weights               # same, then clean + fetch + finish a partial
+animetext-studio --install-weights              # same, then clean + fetch + finish a partial
 animetext-studio --no-weights-check             # launch without it
 ```
 
@@ -481,7 +481,8 @@ animetext-studio [flags]            # default action: the GUI
 | `--offline` | off | never use the network; bundled/cached weights only |
 | `--model-status` | — | print the bundle report as JSON and exit |
 | `--verify-weights` | — | read the detection weights off the **disk** (not the hub's index), print the verdict and exit; 0 ready, 12 not — downloads nothing |
-| `--repair-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
+| `--install-weights` | — | as `--verify-weights`, then act: drop cache metadata claiming weights it lacks, fetch what is missing, finish a stopped download; partial bytes are never deleted |
+| `--repair-weights` | — | the pre-v0.2.7 spelling of `--install-weights`; still accepted, hidden from `--help` |
 | `--no-weights-check` | off | skip the startup weights check when the GUI opens |
 | `--doctor` | — | read-only environment report — the Python floor, the imgutils import-time install, the numpy pin, torch/CUDA, **the free VRAM on the card `ocr.device` points at and whether the model fits there**, **where results go and whether that folder is writable**, the bundle, the token, a CJK font — and exit; never installs, never downloads, never writes (`--verbose` adds the JSON) |
 | `--dump-default-config` | — | print the built-in defaults and exit |
